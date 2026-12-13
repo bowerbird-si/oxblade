@@ -707,8 +707,13 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             _ => return None,
         },
         Errors => match name {
-            "has" => a(1, vec![String], Bool),
-            "first" => a(1, vec![String], String),
+            "has" => Builtin {
+                required: 1,
+                parameters: vec![Union(vec![String, Ty::list(String.optional())]).optional()],
+                variadic: Some(String.optional()),
+                returns: Bool,
+            },
+            "first" => a(0, vec![String.optional()], String),
             "get" => a(1, vec![String], Ty::list(String)),
             "all" => a(0, vec![], Ty::list(String)),
             "any" => a(0, vec![], Bool),

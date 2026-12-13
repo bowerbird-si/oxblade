@@ -735,3 +735,183 @@ fn differential_helper_table() {
     fixture!("wp53/common-collection-methods");
     fixture!("wp54/collection-key-paths");
 }
+
+#[test]
+fn errors_has_first_and_error_directive_match_laravel_message_bag() {
+    let empty_first = json!({"email": ["", "later"]});
+    let only_empty = json!({"email": [""]});
+    let two_fields = json!({"email": ["bad"], "name": ["req"]});
+    let wildcard = json!({
+        "user.email": ["bad email"],
+        "user.name": ["bad name"],
+        "items.0.code": ["bad code"],
+        "User.Caps": ["caps"],
+    });
+    let wildcard_empty_first = json!({
+        "user.a": [""],
+        "user.b": ["bad b"],
+    });
+    let wildcard_empty_arr = json!({
+        "user.a": [],
+        "user.b": ["bad b"],
+    });
+    let wildcard_literal = json!({
+        "user.*": ["literal"],
+        "user.email": ["matched"],
+    });
+    let empty_bag = json!({"email": []});
+    let zero_string = json!({"count": ["0"]});
+
+    let render = |bag: &serde_json::Value, template: &str| {
+        let request = RequestContext::default()
+            .with_errors(ValueMap::from([("default".into(), Value::Json(bag))]));
+        let env = Environment::builder(MemoryLoader::new().view("v", template)).build();
+        env.render_layers("v", [ValueMap::new()], &request, None)
+    };
+
+    // Empty first message suppresses has() and @error, while has(None)/has([]) follow any().
+    assert_eq!(
+        render(
+            &only_empty,
+            "A @error('email') E @else N @enderror B|{{ errors.has('email') }}|{{ errors.has(None) }}|{{ errors.has([]) }}|{{ errors.has([None]) }}|{{ errors.first() }}"
+        )
+        .unwrap(),
+        "A  N  B|false|true|true|false|"
+    );
+    assert_eq!(
+        render(
+            &empty_first,
+            "{{ errors.has('email') }}|@error('email') E @else N @enderror|{{ errors.first('email') }}"
+        )
+        .unwrap(),
+        "false| N |"
+    );
+    assert_eq!(
+        render(
+            &empty_bag,
+            "{{ errors.has('email') }}|{{ errors.has(None) }}|{{ errors.has([]) }}|{{ errors.first() }}"
+        )
+        .unwrap(),
+        "false|false|false|"
+    );
+
+    // Variadic keys and list keys require every key's first message to be non-empty.
+    assert_eq!(
+        render(
+            &two_fields,
+            "{{ errors.has('email', 'name') }}|{{ errors.has('email', 'missing') }}|{{ errors.has(['email', 'name']) }}|{{ errors.has(['email', 'missing']) }}|{{ errors.has(None) }}|{{ errors.has([None]) }}|{{ errors.first() }}|{{ errors.first(None) }}"
+        )
+        .unwrap(),
+        "true|false|true|false|true|true|bad|bad"
+    );
+
+    // Wildcard keys follow Str::is (case-sensitive, bag insertion order), and @error binds message.
+    assert_eq!(
+        render(
+            &wildcard,
+            "{{ errors.has('user.*') }}|{{ errors.has('user.*', 'items.*.code') }}|{{ errors.has('user.*', 'missing') }}|{{ errors.has('User.*') }}|{{ errors.has('user.Caps') }}|{{ errors.first('user.*') }}|@error('user.*'){{ message }}@enderror|@error('items.*.code'){{ message }}@enderror"
+        )
+        .unwrap(),
+        "true|true|false|true|false|bad email|bad email|bad code"
+    );
+
+    // First matching wildcard field with empty string suppresses has() and @error;
+    // empty message list is skipped in favor of the next matching field.
+    assert_eq!(
+        render(
+            &wildcard_empty_first,
+            "{{ errors.has('user.*') }}|{{ errors.first('user.*') }}|@error('user.*') {{ message }} @else N @enderror"
+        )
+        .unwrap(),
+        "false|| N "
+    );
+    assert_eq!(
+        render(
+            &wildcard_empty_arr,
+            "{{ errors.has('user.*') }}|{{ errors.first('user.*') }}|@error('user.*'){{ message }}@enderror"
+        )
+        .unwrap(),
+        "true|bad b|bad b"
+    );
+
+    // Exact key takes precedence over wildcard matching.
+    assert_eq!(
+        render(
+            &wildcard_literal,
+            "{{ errors.has('user.*') }}|{{ errors.first('user.*') }}|@error('user.*'){{ message }}@enderror"
+        )
+        .unwrap(),
+        "true|literal|literal"
+    );
+
+    // "0" is non-empty (matches PHP's !== '').
+    assert_eq!(
+        render(
+            &zero_string,
+            "{{ errors.has('count') }}|@error('count'){{ message }}@enderror"
+        )
+        .unwrap(),
+        "true|0"
+    );
+
+    // Invalid argument types fail cleanly even on an empty bag.
+    assert!(render(&empty_bag, "{{ errors.has(123) }}").is_err());
+    assert!(render(&empty_bag, "{{ errors.has('email', 123) }}").is_err());
+    assert!(render(&empty_bag, "{{ errors.has(['email', 123]) }}").is_err());
+    assert!(render(&empty_bag, "{{ errors.has() }}").is_err());
+
+    // Wildcard matching is work-metered against Limits::with_work.
+    let many: serde_json::Map<String, serde_json::Value> = (0..200)
+        .map(|i| (format!("field_{i:03}_name"), json!(["err"])))
+        .collect();
+    let many_val = serde_json::Value::Object(many);
+    let request = RequestContext::default()
+        .with_errors(ValueMap::from([("default".into(), Value::Json(&many_val))]));
+    let env = Environment::builder(MemoryLoader::new().view("v", "{{ errors.has('missing_*') }}"))
+        .work_limit(200)
+        .build();
+    let error = env
+        .render_layers("v", [ValueMap::new()], &request, None)
+        .unwrap_err();
+    assert_eq!(error.kind, oxblade::error::ErrorKind::Limit);
+}
+
+#[cfg(feature = "check")]
+#[test]
+fn checker_accepts_laravel_errors_has_and_first_forms() {
+    use oxblade::check::{Checker, Scope};
+    use oxblade::lexer::DirectiveTable;
+    use oxblade::parser::parse;
+    use oxblade::shape::TypeRegistry;
+    use oxblade::span::SourceMap;
+
+    let directives = DirectiveTable::default();
+    let mut sources = SourceMap::new();
+    let ok_src = concat!(
+        "{{ errors.has('email') }}",
+        "{{ errors.has('email', 'name') }}",
+        "{{ errors.has(['email', 'name']) }}",
+        "{{ errors.has(['email', None]) }}",
+        "{{ errors.has(None) }}",
+        "{{ errors.has('user.*') }}",
+        "{{ errors.first() }}",
+        "{{ errors.first(None) }}",
+        "{{ errors.first('user.*') }}",
+    );
+    let ok_id = sources.add("page.blade.html", ok_src).unwrap();
+    let ok_parsed = parse(ok_id, ok_src, &directives);
+    assert!(ok_parsed.errors.is_empty(), "{:?}", ok_parsed.errors);
+
+    let bad_src = "{{ errors.has() }}{{ errors.has(123) }}";
+    let bad_id = sources.add("bad.blade.html", bad_src).unwrap();
+    let bad_parsed = parse(bad_id, bad_src, &directives);
+    assert!(bad_parsed.errors.is_empty(), "{:?}", bad_parsed.errors);
+
+    let registry = TypeRegistry::default();
+    let checker = Checker::new(&registry, &sources, &());
+    let ok_report = checker.check(&ok_parsed.template, &Scope::new());
+    assert!(ok_report.is_clean(), "{ok_report:?}");
+
+    let bad_report = checker.check(&bad_parsed.template, &Scope::new());
+    assert!(!bad_report.is_clean(), "expected checker errors");
+}
