@@ -6,7 +6,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
-## [0.6.2] - 2026-12-13
+## [0.6.3] - 2026-12-13
+
+0.6.2 was tagged but never published; 0.6.3 contains its changes (#173, #179).
 
 ### Fixed
 
