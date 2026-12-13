@@ -68,7 +68,6 @@ pub type Clock = Arc<dyn Fn() -> jiff::ZonedDateTime + Send + Sync>;
 pub(crate) struct Services<'a> {
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
     pub(crate) methods: Arc<Vec<crate::render::components::MethodRegistration>>,
-    #[cfg(feature = "check")]
     pub(crate) attribute_bag_methods:
         Arc<std::collections::HashMap<String, crate::extend::AttributeBagMethod>>,
     pub(crate) errors: Option<Rc<ValueMap<'a>>>,
@@ -682,7 +681,6 @@ impl<'a, 'h> Eval<'a, 'h> {
         (method.wrap)(value)
     }
 
-    #[cfg(feature = "check")]
     fn attribute_bag_extension_method(
         &self,
         bag: &crate::attributes::AttributeBag,
@@ -1283,7 +1281,6 @@ impl<'a, 'h> Eval<'a, 'h> {
                     return parse_number(&value, args);
                 }
                 let operands = self.arguments(&args.values)?;
-                #[cfg(feature = "check")]
                 if !self.services.attribute_bag_methods.is_empty()
                     && let Some(bag) = crate::render::components::Bag::extract(&value)
                     && !crate::render::components::is_native_attribute_bag_method(name)

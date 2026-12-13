@@ -548,6 +548,7 @@ pub(crate) fn register<'a>(
         );
 
     // The engine is invoked inside a Laravel context by View::render and the mail renderer.
+    #[cfg(feature = "format")]
     if Context::current().is_some() {
         builder = builder.clock(Arc::new(laravel::now));
     }

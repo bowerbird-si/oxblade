@@ -1,9 +1,11 @@
 mod literals;
 
+#[cfg(feature = "check")]
+use std::fmt;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    fmt, fs,
+    fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -15,25 +17,33 @@ use laravel::{
     view::{TemplateError, ViewFinder},
 };
 use oxblade::{
-    ast::Template,
+    ast::Template, engine::Environment, loader::Source, shape::view_models, span::SourceMap,
+};
+#[cfg(feature = "check")]
+use oxblade::{
     check::{
         Checker, ClassComponentCheck, ComponentDefinition, Diagnostic, DiagnosticKind, Report,
         Resolver, Scope, Signature,
     },
-    engine::{Environment, EnvironmentBuilder, RestrictedPolicy},
-    loader::Source,
-    shape::{TypeDesc, TypeRegistry, shared_models, view_models},
-    span::{SourceMap, Span},
+    engine::{EnvironmentBuilder, RestrictedPolicy},
+    shape::{TypeDesc, TypeRegistry, shared_models},
+    span::Span,
 };
 
 use crate::{
-    BladeEngine, RouteAliases, fail,
-    finder::{FinderLoader, LocatedFile, Locations, MailFormat, relative_view_path, search_view},
+    BladeEngine, fail,
+    finder::{FinderLoader, LocatedFile, relative_view_path},
+};
+#[cfg(feature = "check")]
+use crate::{
+    RouteAliases,
+    finder::{Locations, MailFormat, search_view},
 };
 
 pub(crate) const COMPILE_ONLY: &str = "__oxblade_compile_only";
 
 /// Starts checking the application's linked Blade view models.
+#[cfg(feature = "check")]
 pub fn check(app: &Application) -> BladeCheck<'_> {
     BladeCheck {
         app,
@@ -45,6 +55,7 @@ pub fn check(app: &Application) -> BladeCheck<'_> {
 }
 
 /// Configuration for a static Blade check.
+#[cfg(feature = "check")]
 pub struct BladeCheck<'a> {
     app: &'a Application,
     aliases: Option<&'a RouteAliases>,
@@ -53,6 +64,7 @@ pub struct BladeCheck<'a> {
     template_checks: Vec<oxblade::check::TemplateCheck>,
 }
 
+#[cfg(feature = "check")]
 impl<'a> BladeCheck<'a> {
     /// Supplies the same alias table the render engine uses.
     pub fn routes(mut self, aliases: &'a RouteAliases) -> Self {
@@ -311,6 +323,7 @@ fn check_environment(
     .build())
 }
 
+#[cfg(feature = "check")]
 fn parse_diagnostic(
     name: &str,
     index: usize,
@@ -330,6 +343,7 @@ fn parse_diagnostic(
 }
 
 /// A checker report and its source locations.
+#[cfg(feature = "check")]
 pub struct CheckResult {
     /// Findings and PHP compatibility calls recorded during the check.
     pub report: Report,
@@ -338,6 +352,7 @@ pub struct CheckResult {
     missing: Vec<String>,
 }
 
+#[cfg(feature = "check")]
 impl CheckResult {
     /// Whether all registered models were checked without errors.
     pub fn is_clean(&self) -> bool {
@@ -351,6 +366,7 @@ impl CheckResult {
     }
 }
 
+#[cfg(feature = "check")]
 impl fmt::Display for CheckResult {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         for missing in &self.missing {
@@ -360,6 +376,7 @@ impl fmt::Display for CheckResult {
     }
 }
 
+#[cfg(feature = "check")]
 struct Templates<'a> {
     files: BTreeMap<TargetId, (String, Template)>,
     catalogue: BTreeMap<String, TargetId>,
@@ -371,6 +388,7 @@ struct Templates<'a> {
     env: &'a Environment<FinderLoader<'a>>,
 }
 
+#[cfg(feature = "check")]
 impl Templates<'_> {
     fn entry(&self, name: &str) -> Option<&Template> {
         let id = if let Some(live) = self.live {
@@ -387,6 +405,7 @@ impl Templates<'_> {
     }
 }
 
+#[cfg(feature = "check")]
 impl Resolver for Templates<'_> {
     fn include(&self, name: &str) -> Option<&Template> {
         if let Some(live) = self.live {
@@ -500,6 +519,7 @@ impl Resolver for Templates<'_> {
     }
 }
 
+#[cfg(feature = "check")]
 fn logical_name(name: &str) -> String {
     name.strip_suffix(".blade.html")
         .unwrap_or(name)
@@ -514,8 +534,11 @@ fn explicit_view_name(name: &str) -> Option<String> {
 }
 
 struct Inventory {
+    #[cfg(feature = "check")]
     app: PathBuf,
+    #[cfg(feature = "check")]
     namespaces: BTreeMap<String, PathBuf>,
+    #[cfg(feature = "check")]
     complete_namespaces: BTreeSet<String>,
     app_roots: BTreeSet<PathBuf>,
     namespace_roots: BTreeMap<String, BTreeSet<PathBuf>>,
@@ -547,6 +570,7 @@ fn physical_file(path: &Path) -> std::io::Result<PhysicalFile> {
 
 struct DiscoveredFile {
     path: PathBuf,
+    #[cfg(feature = "check")]
     name: String,
     renderable: bool,
 }
@@ -580,6 +604,7 @@ impl Inventory {
             );
         }
         namespaces.extend(extra_namespaces);
+        #[cfg(feature = "check")]
         let complete_namespaces = namespaces.keys().cloned().collect();
         namespaces
             .entry("pagination".into())
@@ -621,8 +646,11 @@ impl Inventory {
             }
         }
         Ok(Self {
+            #[cfg(feature = "check")]
             app,
+            #[cfg(feature = "check")]
             namespaces,
+            #[cfg(feature = "check")]
             complete_namespaces,
             app_roots,
             namespace_roots,
@@ -632,6 +660,7 @@ impl Inventory {
         })
     }
 
+    #[cfg(feature = "check")]
     fn file(&self, root: &Path, relative: &str) -> Option<PathBuf> {
         let path = root.join(relative);
         // Cycles are pruned from enumeration, but a finite explicit path through
@@ -644,6 +673,7 @@ impl Inventory {
         .then_some(path)
     }
 
+    #[cfg(feature = "check")]
     fn framework(&self, name: &str) -> oxblade::error::Result<Option<PathBuf>> {
         let Some((namespace, view)) = name.split_once("::") else {
             return Ok(self.file(&self.app, &relative_view_path(name)?));
@@ -658,6 +688,7 @@ impl Inventory {
             .or_else(|| self.file(root, &relative)))
     }
 
+    #[cfg(feature = "check")]
     fn nested(&self, name: &str) -> oxblade::error::Result<Option<PathBuf>> {
         search_view(
             Locations {
@@ -681,6 +712,7 @@ impl Inventory {
         for (root, relative_files) in &self.files {
             for relative in relative_files {
                 let path = root.join(relative);
+                #[cfg(feature = "check")]
                 let mut name = relative.clone();
                 let mut renderable = false;
                 if relative_view_path(relative).is_ok()
@@ -704,8 +736,12 @@ impl Inventory {
                         continue;
                     };
                     if relative_view_path(relative).is_ok() {
-                        name = format!("{namespace}::{relative}");
-                        names.insert(name.clone());
+                        let qualified = format!("{namespace}::{relative}");
+                        names.insert(qualified.clone());
+                        #[cfg(feature = "check")]
+                        {
+                            name = qualified;
+                        }
                         renderable = true;
                     }
                 }
@@ -713,6 +749,7 @@ impl Inventory {
                 let identity = physical_file(&path)?;
                 let file = DiscoveredFile {
                     path,
+                    #[cfg(feature = "check")]
                     name,
                     renderable,
                 };
@@ -777,9 +814,12 @@ fn invalid_template_path(path: &Path) -> laravel::Error {
 
 pub(crate) struct CommandEngine(pub(crate) Arc<BladeEngine>);
 
+#[cfg(feature = "check")]
 const RESTRICTED_SOURCE_CAP: usize = 64 * 1024;
+#[cfg(feature = "check")]
 const MAX_RESTRICTED_FILE_LABEL_BYTES: usize = 128;
 
+#[cfg(feature = "check")]
 fn bounded_file_label(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let sanitized: String = raw
@@ -794,6 +834,7 @@ fn bounded_file_label(path: &Path) -> String {
     }
 }
 
+#[cfg(feature = "check")]
 fn read_bounded_source(path: &Path) -> Result<String, &'static str> {
     use std::io::Read as _;
 
@@ -808,6 +849,7 @@ fn read_bounded_source(path: &Path) -> Result<String, &'static str> {
     String::from_utf8(bytes).map_err(|_| "restricted.invalid-utf8")
 }
 
+#[cfg(feature = "check")]
 #[derive(clap::Parser)]
 #[command(name = "blade:check")]
 /// Check Blade templates against linked view models, or check explicit files under restricted policy v1.
@@ -820,6 +862,7 @@ pub(crate) struct CheckCommand {
     files: Vec<PathBuf>,
 }
 
+#[cfg(feature = "check")]
 #[laravel::console::command]
 impl CheckCommand {
     async fn handle(
@@ -1057,13 +1100,16 @@ impl TracePass<'_> {
 
 struct Target {
     id: TargetId,
+    #[cfg(feature = "check")]
     name: String,
     source: Source,
 }
 
 struct Targets {
     files: Vec<Target>,
+    #[cfg(feature = "check")]
     names: BTreeSet<String>,
+    #[cfg(feature = "check")]
     catalogue: BTreeMap<String, TargetId>,
 }
 
@@ -1086,6 +1132,7 @@ impl Targets {
             pending: RefCell::default(),
             seen: RefCell::default(),
         });
+        #[cfg(feature = "check")]
         if let Some(pass) = &pass {
             for class in env
                 .class_component_checks(&mut TypeRegistry::default())
@@ -1109,11 +1156,15 @@ impl Targets {
             start = end;
             for (name, target) in pass.iter().flat_map(|pass| pass.pending.take()) {
                 let id = target.id()?;
+                #[cfg(feature = "check")]
                 self.names.insert(name.clone());
+                #[cfg(not(feature = "check"))]
+                let _ = name;
                 let key = target.key();
                 if paths.insert((id.clone(), key)) {
                     self.files.push(Target {
                         id,
+                        #[cfg(feature = "check")]
                         name,
                         source: target.read()?,
                     });
@@ -1134,6 +1185,7 @@ impl Targets {
         let (physical, mut names) = inventory.discovered()?;
         let mut files = Vec::new();
         let mut paths = BTreeSet::new();
+        #[cfg(feature = "check")]
         let mut catalogue = BTreeMap::new();
         // Keep physical representatives first so aliases use the discovered path for diagnostics.
         for (identity, file) in physical {
@@ -1142,6 +1194,7 @@ impl Targets {
             paths.insert((id.clone(), source.name.clone()));
             files.push(Target {
                 id,
+                #[cfg(feature = "check")]
                 name: file.name,
                 source,
             });
@@ -1178,6 +1231,7 @@ impl Targets {
                     if paths.insert((id.clone(), key)) {
                         files.push(Target {
                             id,
+                            #[cfg(feature = "check")]
                             name: name.clone(),
                             source: target.read()?,
                         });
@@ -1185,6 +1239,7 @@ impl Targets {
                 }
             }
         } else if let Some(engine) = engine {
+            #[cfg(feature = "check")]
             for (name, text) in &engine.catalogue {
                 if !inventory.nested(name).is_ok_and(|found| found.is_some())
                     && let Some(key) = explicit_view_name(name)
@@ -1198,10 +1253,14 @@ impl Targets {
                     });
                 }
             }
+            #[cfg(not(feature = "check"))]
+            let _ = engine;
         }
         Ok(Self {
             files,
+            #[cfg(feature = "check")]
             names,
+            #[cfg(feature = "check")]
             catalogue,
         })
     }

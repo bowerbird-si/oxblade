@@ -27,6 +27,8 @@ struct PackageExtensions(Vec<Configure>);
 /// registered separately through Laravel's registrar.
 ///
 /// ```
+/// # #[cfg(feature = "check")]
+/// # {
 /// use laravel::config::Config;
 /// use oxblade_laravel::register_blade_extensions;
 ///
@@ -34,6 +36,7 @@ struct PackageExtensions(Vec<Configure>);
 /// register_blade_extensions(&mut config, |builder, _config| {
 ///     builder.template_check(|_cx| {})
 /// });
+/// # }
 /// ```
 ///
 /// [service provider configuration hook]: laravel::foundation::ServiceProvider::config

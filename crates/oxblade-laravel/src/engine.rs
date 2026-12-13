@@ -366,6 +366,7 @@ impl BladeEngine {
     ///     }
     /// });
     /// ```
+    #[cfg(feature = "check")]
     pub fn template_check(
         self,
         check: impl Fn(&mut oxblade::check::TemplateCheckContext<'_, '_>) + Send + Sync + 'static,

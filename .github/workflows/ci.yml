@@ -66,6 +66,16 @@ jobs:
         run: cargo test --locked -p oxblade --no-default-features --features derive --test minimal_features
       - name: Check static checker parity without format
         run: cargo test --locked -p oxblade --no-default-features --features check --lib
+      - name: Check oxblade-laravel minimal and structural feature combinations
+        run: |
+          cargo test --locked -p oxblade-laravel --no-default-features --lib --test minimal_features
+          cargo test --locked -p oxblade-laravel --no-default-features --doc
+          cargo test --locked -p oxblade-laravel --no-default-features --features structural --lib --test minimal_features
+          cargo check --locked -p oxblade-laravel --no-default-features --features check
+          cargo check --locked -p oxblade-laravel --no-default-features --features derive
+          cargo check --locked -p oxblade-laravel --no-default-features --features format
+          cargo check --locked -p oxblade-laravel --no-default-features --features markdown
+          cargo check --locked -p oxblade-laravel --no-default-features --features mail
       - name: Compare uninstrumented bytes against oxblade v0.3.3
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target

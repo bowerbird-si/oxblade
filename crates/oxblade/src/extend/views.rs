@@ -8,7 +8,7 @@ use crate::{
     engine::{Environment, RenderBudget, RequestContext},
     error::{Error, Frame, LimitDiagnostic, Result},
     library::{boolean, fault},
-    loader::{Loader, Source, missing_view},
+    loader::{Loader, Source, component_views, missing_view},
     parser::{self, EchoOptions},
     render::Renderer,
     span::SourceMap,
@@ -294,6 +294,32 @@ impl<L: Loader> Environment<L> {
     /// Models must meet the serialization requirements in [`Self::shape_data`].
     pub fn render_model<T: crate::View>(&self, model: &T) -> Result<String> {
         self.render(T::NAME, self.shape_data(model)?)
+    }
+
+    /// Returns the view that a registered include directive targets.
+    pub fn registered_include_alias(&self, name: &str) -> Option<&str> {
+        self.aliases.get(name).map(String::as_str)
+    }
+
+    /// Returns the exact class or view name an alias targets.
+    pub fn registered_component_alias(&self, name: &str) -> Option<&str> {
+        self.component_aliases.get(name).map(String::as_str)
+    }
+
+    /// Lists anonymous component candidates in resolution order before loader-specific fallback.
+    pub fn anonymous_component_candidates(&self, name: &str) -> Vec<String> {
+        let mut candidates = Vec::new();
+        if let Some((namespace, local)) = name.split_once("::") {
+            candidates.extend(component_views(&format!("{namespace}::components.{local}")));
+            if let Some(directory) = self.anonymous_component_namespaces.get(namespace) {
+                candidates.extend(component_views(local).into_iter().map(|view| {
+                    let logical = view.strip_prefix("components.").unwrap_or(&view);
+                    format!("{directory}.{logical}")
+                }));
+            }
+        }
+        candidates.extend(component_views(name));
+        candidates
     }
 
     /// Returns shapes added by view callbacks in the order they are applied.

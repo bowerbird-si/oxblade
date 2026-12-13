@@ -101,6 +101,7 @@ where
             for (namespace, directory) in &blade.namespaces {
                 app.views().namespace(namespace, directory.clone());
             }
+            #[cfg(feature = "check")]
             app.commands().add::<crate::commands::CheckCommand>();
             app.commands().add::<crate::commands::CacheCommand>();
             let registered = Arc::new(RegisteredBlade::new(Arc::clone(&blade)));

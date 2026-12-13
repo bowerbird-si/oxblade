@@ -1,12 +1,10 @@
 //! Application-defined directives, conditions, source transforms, and view data hooks.
 
-#[cfg(feature = "check")]
 mod bag_methods;
 mod data;
 mod source;
 pub(crate) mod structural;
-#[cfg(feature = "check")]
-pub use bag_methods::{AttributeBagMethod, AttributeBagMethodContext};
+pub use bag_methods::{AttributeBagMethod, AttributeBagMethodContext, Signature};
 #[cfg(feature = "structural")]
 pub use structural::StructuralInstrumentation;
 pub use structural::{
@@ -19,10 +17,9 @@ mod views;
 
 pub(crate) use source::{compile, compile_program};
 
-#[cfg(feature = "check")]
-use std::collections::HashMap;
 use std::{
     cell::{Cell, OnceCell},
+    collections::HashMap,
     sync::Arc,
 };
 
@@ -106,7 +103,6 @@ pub(crate) struct Extensions {
     pub(crate) composers: Vec<ViewEvent>,
     pub(crate) display: IndexMap<String, DisplayHandler>,
     pub(crate) component_prefixes: IndexMap<String, RegisteredPrefixComponent>,
-    #[cfg(feature = "check")]
     pub(crate) attribute_bag_methods: Arc<HashMap<String, AttributeBagMethod>>,
     #[cfg(feature = "check")]
     pub(crate) template_checks: Vec<crate::check::TemplateCheck>,

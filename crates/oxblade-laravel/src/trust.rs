@@ -18,6 +18,8 @@ pub const TRUST_KEY: &str = "__oxblade_trust";
 /// For the stack-safety requirements on the model, see [`prepare_view`].
 ///
 /// ```
+/// # #[cfg(feature = "derive")]
+/// # {
 /// use oxblade::{Html, Shape, View};
 /// use oxblade_laravel::view;
 /// use serde::Serialize;
@@ -34,6 +36,7 @@ pub const TRUST_KEY: &str = "__oxblade_trust";
 ///     body: Html::new("<strong>Tonight at 22:00</strong>"),
 /// })?;
 /// assert_eq!(built.name(), "banners.notice");
+/// # }
 /// # Ok::<(), laravel::Error>(())
 /// ```
 #[track_caller]

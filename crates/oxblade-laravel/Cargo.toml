@@ -14,7 +14,13 @@ keywords = ["blade", "laravel", "templates", "template-engine", "web"]
 categories = ["template-engine", "web-programming"]
 
 [features]
-mail = ["dep:oxblade-mail"]
+default = ["markdown", "format", "check", "derive", "structural"]
+markdown = ["format", "oxblade/markdown"]
+format = ["oxblade/format"]
+check = ["oxblade/check"]
+derive = ["oxblade/derive"]
+structural = ["oxblade/structural"]
+mail = ["dep:oxblade-mail", "markdown"]
 route-named = []
 
 [dependencies]
@@ -25,7 +31,7 @@ laravel-rust = { version = "0.3", default-features = false }
 laravel_core = { package = "laravel-rust-core", version = "0.3", default-features = false }
 laravel-vite-rust = "0.1.1"
 serde.workspace = true
-oxblade.workspace = true
+oxblade = { workspace = true, default-features = false }
 oxblade-mail = { path = "../oxblade-mail", version = "0.6.6", optional = true }
 serde_json.workspace = true
 

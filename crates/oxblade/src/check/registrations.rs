@@ -2,7 +2,7 @@ use crate::{
     engine::{Environment, EnvironmentBuilder},
     eval::Helper,
     extend::{DirectiveArgs, DirectiveContext, DirectiveOutput},
-    loader::{Loader, component_views},
+    loader::Loader,
     render::components::ComponentRegistration,
     shape::TypeDesc,
 };
@@ -102,37 +102,11 @@ impl<L: Loader> Environment<L> {
         self.directives.closure_parsers().get(name)
     }
 
-    /// Returns the view that a registered include directive targets.
-    pub fn registered_include_alias(&self, name: &str) -> Option<&str> {
-        self.aliases.get(name).map(String::as_str)
-    }
-
     /// Iterates over effective class registrations, keyed by their full tag names.
     pub fn registered_components(&self) -> impl Iterator<Item = (&str, ComponentRegistration)> {
         self.components
             .iter()
             .map(|(name, class)| (name.as_str(), class.registration))
-    }
-
-    /// Returns the exact class or view name an alias targets.
-    pub fn registered_component_alias(&self, name: &str) -> Option<&str> {
-        self.component_aliases.get(name).map(String::as_str)
-    }
-
-    /// Lists anonymous component candidates in resolution order before loader-specific fallback.
-    pub fn anonymous_component_candidates(&self, name: &str) -> Vec<String> {
-        let mut candidates = Vec::new();
-        if let Some((namespace, local)) = name.split_once("::") {
-            candidates.extend(component_views(&format!("{namespace}::components.{local}")));
-            if let Some(directory) = self.anonymous_component_namespaces.get(namespace) {
-                candidates.extend(component_views(local).into_iter().map(|view| {
-                    let logical = view.strip_prefix("components.").unwrap_or(&view);
-                    format!("{directory}.{logical}")
-                }));
-            }
-        }
-        candidates.extend(component_views(name));
-        candidates
     }
 
     /// Adds the environment's registered helper and condition signatures to a checker.

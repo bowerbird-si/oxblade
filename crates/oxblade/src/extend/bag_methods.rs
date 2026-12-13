@@ -2,14 +2,35 @@ use std::{fmt, sync::Arc};
 
 use crate::{
     attributes::{AttributeBag, AttributeValue, render_single_entry},
-    check::Signature,
     engine::{EnvironmentBuilder, RenderBudget},
     error::{Error, ErrorKind, Result},
     loader::Loader,
     render::components::is_reserved_attribute_bag_method,
-    shape::Html,
+    shape::{Html, TypeDesc},
     value::Value,
 };
+
+/// Signature of a registered helper, receiver method, or custom condition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Signature {
+    /// Positional parameters. Trailing optional shapes may be omitted.
+    pub parameters: Vec<TypeDesc>,
+    /// Type of each additional argument, if this signature is variadic.
+    pub variadic: Option<TypeDesc>,
+    /// Return type.
+    pub returns: TypeDesc,
+}
+
+impl Signature {
+    /// Creates a signature with no variadic parameter.
+    pub fn new(parameters: Vec<TypeDesc>, returns: TypeDesc) -> Self {
+        Self {
+            parameters,
+            variadic: None,
+            returns,
+        }
+    }
+}
 
 type BagMethodCallback = Arc<
     dyn for<'a> Fn(&AttributeBag, &[Value<'a>], &AttributeBagMethodContext<'_>) -> Result<Value<'a>>
@@ -101,9 +122,8 @@ impl<L: Loader> EnvironmentBuilder<L> {
     ///
     /// ```
     /// use oxblade::{
-    ///     check::Signature,
     ///     engine::Environment,
-    ///     extend::AttributeBagMethod,
+    ///     extend::{AttributeBagMethod, Signature},
     ///     loader::MemoryLoader,
     ///     shape::TypeDesc,
     ///     value::Value,
