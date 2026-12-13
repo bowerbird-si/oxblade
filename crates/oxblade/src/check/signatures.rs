@@ -1695,6 +1695,9 @@ impl Run<'_, '_> {
             {
                 sig.parameters[0] = Ty::String;
             }
+            if resolved == Ty::Errors && name == "has" && values.len() > 1 {
+                sig.parameters[0] = Ty::String.optional();
+            }
             if resolved == Ty::Null && name == "unwrap_or" {
                 self.apply(name, sig, values, &actual, span);
                 return actual.into_iter().next().unwrap_or(Ty::Error);

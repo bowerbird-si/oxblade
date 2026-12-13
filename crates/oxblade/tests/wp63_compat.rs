@@ -858,7 +858,73 @@ fn errors_has_first_and_error_directive_match_laravel_message_bag() {
     assert!(render(&empty_bag, "{{ errors.has(123) }}").is_err());
     assert!(render(&empty_bag, "{{ errors.has('email', 123) }}").is_err());
     assert!(render(&empty_bag, "{{ errors.has(['email', 123]) }}").is_err());
+    assert!(render(&empty_bag, "{{ errors.has(['email'], 'name') }}").is_err());
+    assert!(render(&empty_bag, "{{ errors.has(None, 123) }}").is_err());
     assert!(render(&empty_bag, "{{ errors.has() }}").is_err());
+
+    // Variadic None edge cases matching Laravel's MessageBag::has.
+    let other_empty_first = json!({"other": [""], "email": ["bad"]});
+    let email_then_empty = json!({"email": ["bad"], "other": [""]});
+    assert_eq!(
+        render(&only_empty, "{{ errors.has(None, 'missing') }}").unwrap(),
+        "true"
+    );
+    assert_eq!(
+        render(&other_empty_first, "{{ errors.has('email', None) }}").unwrap(),
+        "false"
+    );
+    assert_eq!(
+        render(&email_then_empty, "{{ errors.has('email', None) }}").unwrap(),
+        "true"
+    );
+
+    // Wildcard edge cases: non-overlapping prefix/suffix, consecutive '*', newlines, UTF-8.
+    let edge_keys = json!({
+        "abc": ["overlap"],
+        "m\nb\nc": ["multiline"],
+        "café.naïve": ["utf8"],
+    });
+    assert_eq!(
+        render(
+            &edge_keys,
+            "{{ errors.has('ab*bc') }}|{{ errors.has('a**c') }}|{{ errors.has('m*b*c') }}|{{ errors.has('*') }}|{{ errors.has('café.*') }}|{{ errors.first('m*b*c') }}|{{ errors.first('café.*') }}"
+        )
+        .unwrap(),
+        "false|true|true|true|true|multiline|utf8"
+    );
+
+    // Borrowed native sequence keys and message lists are metered before materialization.
+    let big_keys: Vec<String> = (0..5_000).map(|i| format!("k{i}")).collect();
+    let big_messages: Vec<String> = vec!["invalid".to_owned(); 50_000];
+    let borrowed_bag = ValueMap::from([("email".into(), Value::borrowed(&big_messages))]);
+    let borrowed_request = RequestContext::default().with_errors(ValueMap::from([(
+        "default".into(),
+        Value::Map(borrowed_bag),
+    )]));
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("ok", "{{ errors.has('email') }}")
+            .view("keys", "{{ errors.has(keys) }}"),
+    )
+    .work_limit(128)
+    .build();
+    assert_eq!(
+        env.render_layers("ok", [ValueMap::new()], &borrowed_request, None)
+            .unwrap(),
+        "true"
+    );
+    let error = env
+        .render_layers(
+            "keys",
+            [ValueMap::from([(
+                "keys".into(),
+                Value::borrowed(&big_keys),
+            )])],
+            &borrowed_request,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, oxblade::error::ErrorKind::Limit);
 
     // Wildcard matching is work-metered against Limits::with_work.
     let many: serde_json::Map<String, serde_json::Value> = (0..200)
@@ -890,6 +956,7 @@ fn checker_accepts_laravel_errors_has_and_first_forms() {
     let ok_src = concat!(
         "{{ errors.has('email') }}",
         "{{ errors.has('email', 'name') }}",
+        "{{ errors.has([]) }}",
         "{{ errors.has(['email', 'name']) }}",
         "{{ errors.has(['email', None]) }}",
         "{{ errors.has(None) }}",
@@ -902,16 +969,26 @@ fn checker_accepts_laravel_errors_has_and_first_forms() {
     let ok_parsed = parse(ok_id, ok_src, &directives);
     assert!(ok_parsed.errors.is_empty(), "{:?}", ok_parsed.errors);
 
-    let bad_src = "{{ errors.has() }}{{ errors.has(123) }}";
-    let bad_id = sources.add("bad.blade.html", bad_src).unwrap();
-    let bad_parsed = parse(bad_id, bad_src, &directives);
-    assert!(bad_parsed.errors.is_empty(), "{:?}", bad_parsed.errors);
+    for bad_src in [
+        "{{ errors.has() }}",
+        "{{ errors.has(123) }}",
+        "{{ errors.has(['email'], 'name') }}",
+    ] {
+        let bad_id = sources.add("bad.blade.html", bad_src).unwrap();
+        let bad_parsed = parse(bad_id, bad_src, &directives);
+        assert!(bad_parsed.errors.is_empty(), "{:?}", bad_parsed.errors);
+
+        let registry = TypeRegistry::default();
+        let checker = Checker::new(&registry, &sources, &());
+        let bad_report = checker.check(&bad_parsed.template, &Scope::new());
+        assert!(
+            !bad_report.is_clean(),
+            "expected checker error for {bad_src}"
+        );
+    }
 
     let registry = TypeRegistry::default();
     let checker = Checker::new(&registry, &sources, &());
     let ok_report = checker.check(&ok_parsed.template, &Scope::new());
     assert!(ok_report.is_clean(), "{ok_report:?}");
-
-    let bad_report = checker.check(&bad_parsed.template, &Scope::new());
-    assert!(!bad_report.is_clean(), "expected checker errors");
 }

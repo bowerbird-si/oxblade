@@ -59,6 +59,7 @@ fn visit<'a>(value: &Value<'a>, mut visit: impl FnMut(&Value<'a>) -> Result<()>)
 
 fn find_entry<'a, T>(
     bag: &Value<'a>,
+    limits: CallLimits<'_>,
     mut check: impl FnMut(&str, &Value<'a>) -> Result<Option<T>>,
 ) -> Result<Option<T>> {
     match bag {
@@ -103,11 +104,17 @@ fn find_entry<'a, T>(
             Ok(None)
         }
         value => {
+            if let Some(budget) = limits.work {
+                value.charge_entries_work(budget)?;
+            }
             for (key, item) in value.entries(MAX_ENTRIES)? {
                 let key_text = match key.scalar() {
                     Value::Str(text) => text,
                     Value::Int(number) => Cow::Owned(number.to_string()),
-                    _ => continue,
+                    _ => {
+                        limits.charge_work(1)?;
+                        continue;
+                    }
                 };
                 if let Some(found) = check(&key_text, &item)? {
                     return Ok(Some(found));
@@ -159,7 +166,7 @@ fn is_empty_message(value: &Value<'_>) -> bool {
 // Inspects the first message without cloning it: `None` means the field has no
 // messages, `Some(false)` means its first message is `""`, and `Some(true)`
 // means its first message is non-empty.
-fn first_status(value: &Value<'_>) -> Result<Option<bool>> {
+fn first_status(value: &Value<'_>, limits: CallLimits<'_>) -> Result<Option<bool>> {
     Ok(match value {
         Value::List(items) => {
             bounded(items.len())?;
@@ -182,11 +189,27 @@ fn first_status(value: &Value<'_>) -> Result<Option<bool>> {
                 .next()
                 .map(|item| !is_empty_message(&Value::Json(item)))
         }
-        value => value
-            .entries(MAX_ENTRIES)?
-            .into_iter()
-            .next()
-            .map(|(_, item)| !is_empty_message(&item)),
+        Value::Object(object) if let Some(len) = object.native_seq_len() => {
+            bounded(len)?;
+            if len == 0 {
+                None
+            } else if let Some(item) = object.native_seq_get(0) {
+                item.check_rejected_owned()?;
+                Some(!is_empty_message(&item))
+            } else {
+                None
+            }
+        }
+        value => {
+            if let Some(budget) = limits.work {
+                value.charge_entries_work(budget)?;
+            }
+            value
+                .entries(MAX_ENTRIES)?
+                .into_iter()
+                .next()
+                .map(|(_, item)| !is_empty_message(&item))
+        }
     })
 }
 
@@ -271,26 +294,26 @@ fn bag_any(bag: Option<&Value<'_>>, limits: CallLimits<'_>) -> Result<bool> {
 
 fn has_key(bag: &Value<'_>, key: Option<&str>, limits: CallLimits<'_>) -> Result<bool> {
     let Some(name) = key else {
-        return Ok(find_entry(bag, |_, field_value| {
+        return Ok(find_entry(bag, limits, |_, field_value| {
             limits.charge_work(1)?;
-            first_status(field_value)
+            first_status(field_value, limits)
         })?
         .unwrap_or(false));
     };
     if let Some(field) = field(bag, name) {
-        return Ok(first_status(&field)?.unwrap_or(false));
+        return Ok(first_status(&field, limits)?.unwrap_or(false));
     }
     if !name.contains('*') {
         return Ok(false);
     }
-    Ok(find_entry(bag, |field_key, field_value| {
+    Ok(find_entry(bag, limits, |field_key, field_value| {
         limits.charge_work(
             1usize
                 .saturating_add(name.len())
                 .saturating_add(field_key.len()),
         )?;
         if wildcard_match(name, field_key) {
-            first_status(field_value)
+            first_status(field_value, limits)
         } else {
             Ok(None)
         }
@@ -304,7 +327,7 @@ fn first_for_key<'a>(
     limits: CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
     let Some(name) = key else {
-        return find_entry(bag, |_, field_value| {
+        return find_entry(bag, limits, |_, field_value| {
             limits.charge_work(1)?;
             first(field_value, limits)
         });
@@ -315,7 +338,7 @@ fn first_for_key<'a>(
     if !name.contains('*') {
         return Ok(None);
     }
-    find_entry(bag, |field_key, field_value| {
+    find_entry(bag, limits, |field_key, field_value| {
         limits.charge_work(
             1usize
                 .saturating_add(name.len())
@@ -351,10 +374,10 @@ fn is_key_list(value: &Value<'_>) -> bool {
     }
 }
 
-fn collect_list_keys<'a>(
-    list: &Value<'a>,
+fn collect_list_keys<'s, 'a>(
+    list: &'s Value<'a>,
     limits: CallLimits<'_>,
-) -> Result<Vec<Option<Cow<'a, str>>>> {
+) -> Result<Vec<Option<Cow<'s, str>>>> {
     let mut keys = Vec::new();
     match unwrap_underlying(list) {
         Value::List(items) => {
@@ -366,7 +389,7 @@ fn collect_list_keys<'a>(
                 } else {
                     let text = string(item)?;
                     limits.charge_work(text.len())?;
-                    keys.push(Some(Cow::Owned(text.to_owned())));
+                    keys.push(Some(Cow::Borrowed(text)));
                 }
             }
         }
@@ -385,7 +408,27 @@ fn collect_list_keys<'a>(
                 }
             }
         }
+        Value::Object(object) if let Some(len) = object.native_seq_len() => {
+            bounded(len)?;
+            for index in 0..len {
+                limits.charge_work(1)?;
+                let Some(item) = object.native_seq_get(index) else {
+                    break;
+                };
+                item.check_rejected_owned()?;
+                if item.is_null() {
+                    keys.push(None);
+                } else {
+                    let text = string(&item)?;
+                    limits.charge_work(text.len())?;
+                    keys.push(Some(Cow::Owned(text.to_owned())));
+                }
+            }
+        }
         value => {
+            if let Some(budget) = limits.work {
+                value.charge_entries_work(budget)?;
+            }
             for (_, item) in value.entries(MAX_ENTRIES)? {
                 limits.charge_work(1)?;
                 if item.is_null() {
