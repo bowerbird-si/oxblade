@@ -6,6 +6,21 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-13
+
+### Fixed
+
+- Match Laravel 13.45 `MessageBag::has()` and `@error` semantics on `errors`: treat empty string
+  first messages (`""`) as absent, accept `None`, empty lists, variadic keys, and list keys (with
+  non-empty lists requiring all keys to match), support linear-time `Str::is`-style `*` wildcards,
+  meter native sequence/object lookups against the render work budget, and align `blade:check`
+  `errors.has(...)` signatures with runtime argument handling (#173, #186).
+- Reduce debug-build stack frame sizes across `oxblade-laravel` (`BladeEngine::render_template`,
+  `render_framework_template`, `nested::dispatch`) and `oxblade` (`Renderer`, `Eval`) by splitting
+  non-recursive phases into `#[inline(never)]` helpers and boxing large per-render structs so
+  recursive directives calling `render_view_with_request` hit the view render depth limit cleanly
+  instead of overflowing the thread stack (#179, #187).
+
 ## [0.6.1] - 2026-12-12
 
 ### Fixed
