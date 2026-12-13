@@ -144,27 +144,7 @@ impl<'a> IntoIterator for &'a Scope {
     }
 }
 
-/// Signature of a registered helper, receiver method, or custom condition.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Signature {
-    /// Positional parameters. Trailing optional shapes may be omitted.
-    pub parameters: Vec<TypeDesc>,
-    /// Type of each additional argument, if this signature is variadic.
-    pub variadic: Option<TypeDesc>,
-    /// Return type.
-    pub returns: TypeDesc,
-}
-
-impl Signature {
-    /// Creates a signature with no variadic parameter.
-    pub fn new(parameters: Vec<TypeDesc>, returns: TypeDesc) -> Self {
-        Self {
-            parameters,
-            variadic: None,
-            returns,
-        }
-    }
-}
+pub use crate::extend::Signature;
 
 /// A resolved component, including any class-component metadata.
 #[derive(Clone, Debug, Default)]

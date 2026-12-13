@@ -56,7 +56,7 @@ Five Cargo features are enabled by default:
 - `derive` — proc-macro re-exports (`#[derive(TemplateData)]`, `#[derive(Shape)]`, `#[derive(View)]`, `#[derive(Shared)]`, `#[oxblade::component]`, `#[oxblade::expose]`, `#[oxblade::methods]`).
 - `format` — string, number, date/Carbon, and PHP migration helpers (`oxblade::formatting`, `Clock`, `EnvironmentBuilder::clock`).
 - `markdown` — Markdown rendering (`str::markdown`, `str::inline_markdown`; implies `format`).
-- `check` — static template checker (`oxblade::check`, `Environment::configure_checker`, `Environment::register_method_types`, `AttributeBagMethod`).
+- `check` — static template checker (`oxblade::check`, `Environment::configure_checker`, `Environment::register_method_types`; in `oxblade-laravel`, `BladeCheck`, `CheckResult`, `check()`, and `blade:check`).
 - `structural` — Livewire-style structural marker and smart-key instrumentation (`EnvironmentBuilder::structural_instrumentation`, `StructuralInstrumentation`).
 
 If a standalone app only needs the core template renderer (layouts, components, slots, loops, escaping, translations, collections, and `@json`/`@js`), disable defaults to cut clean compile time and release binary size:
@@ -70,7 +70,7 @@ Without `format` or `markdown`, formatting helpers (`str::*`, `number::*`, `date
 
 ## Use it in a Laravel for Rust app
 
-Add `oxblade-laravel` next to `oxblade`:
+Add `oxblade-laravel` next to `oxblade` (it forwards the same five default features — `markdown`, `format`, `check`, `derive`, and `structural` — so downstream crates can opt out with `default-features = false`; enabling `mail` also enables `markdown`):
 
 ```toml
 [dependencies]

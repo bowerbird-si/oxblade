@@ -603,22 +603,52 @@ mod tests {
         pub(super) static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    #[derive(Serialize, oxblade::Shape, oxblade::View)]
-    #[view("page")]
+    #[derive(Serialize)]
     struct Page {
         plain: String,
         typed: oxblade::Html,
         title: String,
     }
 
-    #[derive(Serialize, oxblade::Shape)]
+    impl oxblade::Shape for Page {
+        fn describe(
+            _registry: &mut oxblade::shape::TypeRegistry,
+            _direction: oxblade::shape::Direction,
+        ) -> oxblade::shape::TypeDesc {
+            oxblade::shape::TypeDesc::Any
+        }
+    }
+
+    impl oxblade::View for Page {
+        const NAME: &'static str = "page";
+    }
+
+    #[derive(Serialize)]
     struct Created {
         created: &'static str,
     }
 
-    #[derive(Serialize, oxblade::Shape)]
+    impl oxblade::Shape for Created {
+        fn describe(
+            _registry: &mut oxblade::shape::TypeRegistry,
+            _direction: oxblade::shape::Direction,
+        ) -> oxblade::shape::TypeDesc {
+            oxblade::shape::TypeDesc::Any
+        }
+    }
+
+    #[derive(Serialize)]
     struct Composed {
         composed: &'static str,
+    }
+
+    impl oxblade::Shape for Composed {
+        fn describe(
+            _registry: &mut oxblade::shape::TypeRegistry,
+            _direction: oxblade::shape::Direction,
+        ) -> oxblade::shape::TypeDesc {
+            oxblade::shape::TypeDesc::Any
+        }
     }
 
     fn page() -> View {
@@ -868,6 +898,7 @@ mod tests {
         assert_send::<RecordedView>();
     }
 
+    #[cfg(feature = "structural")]
     async fn attached(request: Request) -> Response {
         use oxblade::extend::{StructuralFrameState, StructuralRender};
         let wrap = RecordedView::new(view("attached", ()), &request);
@@ -882,9 +913,11 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "structural")]
     #[derive(Clone, Copy)]
     struct AttachmentMiddleware;
 
+    #[cfg(feature = "structural")]
     impl Middleware for AttachmentMiddleware {
         async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
             if request.path() != "/shared" {
@@ -911,6 +944,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "structural")]
     #[tokio::test(flavor = "current_thread")]
     async fn invocation_extension_and_frames_stay_on_the_request() {
         use oxblade::{

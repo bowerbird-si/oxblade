@@ -24,3 +24,20 @@ if ! printf '%s\n' "$default" | grep -q '^comrak '; then
     printf '%s\n' 'oxblade with default features is missing comrak' >&2
     exit 1
 fi
+
+laravel_minimal=$(cargo tree --locked -p oxblade-laravel --no-default-features -e normal --prefix none)
+laravel_structural=$(cargo tree --locked -p oxblade-laravel --no-default-features --features structural -e normal --prefix none)
+
+for crate in comrak finl_unicode oxblade-macros laravel-rust-format-core pcre2; do
+    if printf '%s\n' "$laravel_minimal" | grep -q "^$crate "; then
+        printf '%s\n' "oxblade-laravel without default features unexpectedly pulls in $crate" >&2
+        exit 1
+    fi
+done
+
+for crate in comrak finl_unicode oxblade-macros laravel-rust-format-core; do
+    if printf '%s\n' "$laravel_structural" | grep -q "^$crate "; then
+        printf '%s\n' "oxblade-laravel with structural alone unexpectedly pulls in $crate" >&2
+        exit 1
+    fi
+done

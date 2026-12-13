@@ -12,7 +12,6 @@ use crate::{
 
 use super::super::directives::css_value;
 
-#[cfg(feature = "check")]
 pub(crate) const NATIVE_ATTRIBUTE_BAG_METHODS: &[&str] = &[
     "all",
     "class",
@@ -48,16 +47,13 @@ pub(crate) const NATIVE_ATTRIBUTE_BAG_METHODS: &[&str] = &[
     "where_starts_with",
 ];
 
-#[cfg(feature = "check")]
 pub(crate) const UNIVERSAL_EVALUATOR_METHODS: &[&str] =
     &["is_none", "is_some", "parse", "to_string", "unwrap_or"];
 
-#[cfg(feature = "check")]
 pub(crate) fn is_native_attribute_bag_method(name: &str) -> bool {
     NATIVE_ATTRIBUTE_BAG_METHODS.binary_search(&name).is_ok()
 }
 
-#[cfg(feature = "check")]
 pub(crate) fn is_reserved_attribute_bag_method(name: &str) -> bool {
     is_native_attribute_bag_method(name) || UNIVERSAL_EVALUATOR_METHODS.binary_search(&name).is_ok()
 }

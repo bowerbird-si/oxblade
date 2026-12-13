@@ -1,4 +1,5 @@
 #![allow(missing_docs, clippy::unwrap_used)]
+#![cfg(feature = "check")]
 
 use std::{
     fs,

@@ -35,7 +35,6 @@ pub(crate) use attributes::{
 #[cfg(all(test, feature = "check"))]
 pub(crate) use attributes::{NATIVE_ATTRIBUTE_BAG_METHODS, UNIVERSAL_EVALUATOR_METHODS};
 use attributes::{attribute_name, value_from_attribute};
-#[cfg(feature = "check")]
 pub(crate) use attributes::{is_native_attribute_bag_method, is_reserved_attribute_bag_method};
 
 #[derive(Default)]

@@ -35,6 +35,7 @@ mod views;
 mod warming;
 
 pub use abilities::{Abilities, AbilityChecks, ability};
+#[cfg(feature = "check")]
 pub use commands::{BladeCheck, CheckResult, check};
 pub use engine::BladeEngine;
 #[cfg(feature = "mail")]

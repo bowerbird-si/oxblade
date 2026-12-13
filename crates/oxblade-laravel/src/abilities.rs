@@ -18,9 +18,31 @@ use crate::fail;
 /// let snapshot = Abilities::default();
 /// assert!(snapshot.allows("update", "post-1").is_err());
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, oxblade::Shape)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Abilities(BTreeMap<String, BTreeMap<String, bool>>);
+
+impl oxblade::Shape for Abilities {
+    fn describe(
+        registry: &mut oxblade::shape::TypeRegistry,
+        direction: oxblade::shape::Direction,
+    ) -> oxblade::shape::TypeDesc {
+        registry.define::<Self>(
+            direction,
+            "Abilities",
+            oxblade::shape::SourceLocation {
+                file: file!(),
+                line: line!(),
+                column: column!(),
+            },
+            |registry| {
+                <BTreeMap<String, BTreeMap<String, bool>> as oxblade::Shape>::describe(
+                    registry, direction,
+                )
+            },
+        )
+    }
+}
 
 impl Abilities {
     /// Starts evaluating policies for the given user.
