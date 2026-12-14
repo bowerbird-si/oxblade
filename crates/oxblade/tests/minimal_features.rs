@@ -92,6 +92,128 @@ fn minimal_core_translations_nl2br_json_and_ranges() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn request_context_clone_host_state_preserves_host_fields_without_cloning_maps() -> Result<()> {
+    use oxblade::engine::{Limits, RenderBudget, RequestContext};
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct BudgetTag(&'static str);
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct HostNote(&'static str);
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct ExtraNote(&'static str);
+
+    let budget =
+        RenderBudget::new(Limits::default().with_work(100)).with_extension(BudgetTag("budget-ok"));
+
+    // Clone from a short-lived borrowed RequestContext into a 'static RequestContext.
+    let cloned_static: RequestContext<'static> = {
+        let short_lived = String::from("ephemeral-user");
+        let mut session = ValueMap::with_capacity(64);
+        for i in 0..32 {
+            session.insert(format!("k{i}"), Value::Int(i));
+        }
+        session.retain(|k, _| k == "k0");
+        session.insert("borrowed".into(), Value::borrowed(&short_lived));
+        let mut old_input = ValueMap::with_capacity(32);
+        old_input.insert("email".into(), Value::string("a@example.test"));
+        let mut context = ValueMap::with_capacity(32);
+        context.insert("trace".into(), Value::string("t1"));
+        let mut errors = ValueMap::with_capacity(32);
+        errors.insert("default".into(), Value::Map(ValueMap::new()));
+        let mut abilities = indexmap::IndexMap::with_capacity(32);
+        abilities.insert("edit".into(), true);
+
+        let original = RequestContext::new()
+            .with_budget(budget.clone())
+            .with_environment("staging")
+            .with_locale("nl_BE")
+            .with_session(session)
+            .with_old_input(old_input)
+            .with_context(context)
+            .with_errors(errors)
+            .with_user(Value::borrowed(&short_lived))
+            .with_abilities(abilities)
+            .with_context_attachment(HostNote("host-ok"));
+
+        let cloned = original.clone_host_state();
+        // Copy-on-write: adding an attachment to the clone must not mutate the original.
+        let with_extra = cloned
+            .clone()
+            .with_context_attachment(ExtraNote("only-clone"));
+        assert_eq!(
+            original.context_attachment::<HostNote>(),
+            Some(&HostNote("host-ok"))
+        );
+        assert_eq!(original.context_attachment::<ExtraNote>(), None);
+        assert_eq!(
+            with_extra.context_attachment::<HostNote>(),
+            Some(&HostNote("host-ok"))
+        );
+        assert_eq!(
+            with_extra.context_attachment::<ExtraNote>(),
+            Some(&ExtraNote("only-clone"))
+        );
+
+        // Verify same-lifetime assignment also works seamlessly for wrapper functions.
+        fn rewrap<'a>(request: &RequestContext<'a>) -> RequestContext<'a> {
+            request.clone_host_state()
+        }
+        let same_life = rewrap(&original);
+        assert_eq!(same_life.environment, "staging");
+        assert_eq!(
+            same_life.context_attachment::<HostNote>(),
+            Some(&HostNote("host-ok"))
+        );
+
+        cloned
+    };
+
+    assert_eq!(cloned_static.environment, "staging");
+    assert_eq!(cloned_static.locale.as_deref(), Some("nl_BE"));
+    assert_eq!(
+        cloned_static.extension::<BudgetTag>(),
+        Some(&BudgetTag("budget-ok"))
+    );
+    assert_eq!(
+        cloned_static.context_attachment::<HostNote>(),
+        Some(&HostNote("host-ok"))
+    );
+
+    // Caller data maps and user are empty with zero preallocated capacity.
+    assert!(cloned_static.session.is_empty());
+    assert_eq!(cloned_static.session.capacity(), 0);
+    assert!(cloned_static.old_input.is_empty());
+    assert_eq!(cloned_static.old_input.capacity(), 0);
+    assert!(cloned_static.context.is_empty());
+    assert_eq!(cloned_static.context.capacity(), 0);
+    assert!(cloned_static.errors.is_empty());
+    assert_eq!(cloned_static.errors.capacity(), 0);
+    assert!(cloned_static.abilities.is_empty());
+    assert_eq!(cloned_static.abilities.capacity(), 0);
+    assert!(cloned_static.user.is_none());
+
+    // Verify preserved host attachment and shared budget work through an actual render.
+    let loader = MemoryLoader::new().view("v", "@hostnote()");
+    let env = Environment::builder(loader)
+        .directive_fn("hostnote", |_, out, cx| {
+            let note = cx
+                .request()
+                .context_attachment::<HostNote>()
+                .map(|n| n.0)
+                .unwrap_or("missing");
+            out.escaped(note)
+        })?
+        .build();
+    let before = budget.remaining_work();
+    let html = env.render_layers("v", [], &cloned_static, None)?;
+    assert_eq!(html, "host-ok");
+    assert!(budget.remaining_work() < before);
+    Ok(())
+}
+
 #[cfg(feature = "derive")]
 mod derive_without_check {
     use oxblade::{

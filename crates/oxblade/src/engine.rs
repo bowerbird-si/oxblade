@@ -1089,6 +1089,27 @@ impl<'a> RequestContext<'a> {
             .downcast_ref()
     }
 
+    /// Clones host-configured request state (`budget`, `environment`, `locale`, and private
+    /// context attachments) into a fresh context with empty caller data fields.
+    ///
+    /// Wrappers that validate or compact borrowed request maps (`session`, `old_input`,
+    /// `context`, `errors`, `abilities`, and `user`) can call this to preserve host state
+    /// without cloning the caller's original maps first.
+    pub fn clone_host_state<'b>(&self) -> RequestContext<'b> {
+        RequestContext {
+            budget: self.budget.clone(),
+            environment: self.environment.clone(),
+            locale: self.locale.clone(),
+            session: Default::default(),
+            old_input: Default::default(),
+            context: Default::default(),
+            errors: Default::default(),
+            user: None,
+            abilities: Default::default(),
+            context_attachments: self.context_attachments.clone(),
+        }
+    }
+
     /// Returns the attached render state, or `None` to keep all captures render-local.
     ///
     /// See [`RenderBudget::with_render_state`] and the [`RenderState`] example.
