@@ -411,8 +411,8 @@ fn find_delimited_close(
     None
 }
 
-/// Finds a closing Blade directive keyword (such as `@endverbatim` or `@endphp`), matched
-/// case-insensitively with word/`:` boundary checks.
+/// Finds a closing Blade directive (`@endverbatim` or `@endphp`) using case-insensitive
+/// substring matching, matching oxblade's raw-block lexer.
 fn find_directive_closer(
     bytes: &[u8],
     from: usize,
@@ -423,11 +423,9 @@ fn find_directive_closer(
         return None;
     }
     let mut i = from;
-    while i < bytes.len() {
-        if bytes[i] == b'@'
-            && let Some(end) = match_directive_keyword(bytes, i, keyword)
-        {
-            return Some(end);
+    while i + keyword.len() <= bytes.len() {
+        if bytes[i] == b'@' && bytes[i..i + keyword.len()].eq_ignore_ascii_case(keyword) {
+            return Some(i + keyword.len());
         }
         i += 1;
     }
@@ -441,13 +439,18 @@ fn find_code_closer(bytes: &[u8], from: usize, no_closer: &mut usize) -> Option<
     if from >= *no_closer {
         return None;
     }
+    const CLOSE: &[u8] = b"@endcode";
     let mut i = from;
     while i < bytes.len() {
         let byte = bytes[i];
         if byte == b'@'
-            && let Some(end) = match_directive_keyword(bytes, i, b"@endcode")
+            && let Some(after) = i.checked_add(CLOSE.len())
+            && bytes
+                .get(i..after)
+                .is_some_and(|part| part.eq_ignore_ascii_case(CLOSE))
+            && !bytes.get(after).copied().is_some_and(is_word_byte)
         {
-            return Some(end);
+            return Some(after);
         }
         if matches!(byte, b'\'' | b'"') {
             let quote = byte;
@@ -467,7 +470,7 @@ fn find_code_closer(bytes: &[u8], from: usize, no_closer: &mut usize) -> Option<
         }
         if bytes[i..].starts_with(b"//") {
             i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
                 i += 1;
             }
             continue;
@@ -1236,12 +1239,13 @@ mod tests {
     #[test]
     fn handles_case_insensitive_directives_and_code_strings() {
         let source = concat!(
-            "@VERBATIM <button wire:click=\"nope\"> @ENDVERBATIM\n",
+            "@VERBATIM <button wire:click=\"nope\">Hello@ENDVERBATIM\n",
+            "@PHP echo 1@ENDPHP\n",
             "@CODE\n",
             "let marker = \"@endcode <button wire:click='nope'>\";\n",
-            "// @endcode <button wire:click='nope'>\n",
+            "// @endcode <button wire:click='nope'>\r",
             "/* @endcode <button wire:click='nope'> */\n",
-            "@ENDCODE\n",
+            "break@ENDCODE\n",
             "@php:custom <button wire:click=\"real\" />\n",
         );
         let attrs = scan(source);
