@@ -28,11 +28,11 @@ struct PackageExtensions(Vec<Configure>);
 ///
 /// ```
 /// use laravel::config::Config;
-/// use oxblade_laravel::try_register_blade_extensions;
+/// use oxblade_laravel::register_blade_extensions;
 ///
 /// let mut config = Config::default();
-/// try_register_blade_extensions(&mut config, |builder, _config| {
-///     builder.tag_namespace("pkg", "pkg::")
+/// register_blade_extensions(&mut config, |builder, _config| {
+///     builder.template_check(|_cx| {})
 /// });
 /// ```
 ///
@@ -50,6 +50,16 @@ pub fn register_blade_extensions(
 ///
 /// Callbacks run at boot in the same provider order as [`register_blade_extensions`].
 /// A registration error stops boot and is reported to the application.
+///
+/// ```
+/// use laravel::config::Config;
+/// use oxblade_laravel::try_register_blade_extensions;
+///
+/// let mut config = Config::default();
+/// try_register_blade_extensions(&mut config, |builder, _config| {
+///     builder.tag_namespace("pkg", "pkg::")
+/// });
+/// ```
 pub fn try_register_blade_extensions(
     config: &mut Config,
     configure: impl Fn(BladeExtensions, &Config) -> Result<BladeExtensions> + Send + Sync + 'static,

@@ -646,7 +646,7 @@ assert!(env.check_str("@include('secret')").is_err());
 ```rust
 use oxblade::{
     engine::Environment,
-    extend::{ForwardedKeys, PrefixComponentRender},
+    extend::PrefixComponentRender,
     loader::MemoryLoader,
 };
 use serde_json::json;

@@ -80,17 +80,20 @@ impl<'a> BladeCheck<'a> {
     ///
     /// ```
     /// use oxblade::check::HtmlAttributeValue;
-    /// use oxblade_laravel::BladeEngine;
+    /// use oxblade_laravel::BladeCheck;
     ///
-    /// let _engine = BladeEngine::new().template_check(|cx| {
-    ///     for &attr in cx.html_attributes() {
-    ///         if attr.name == "wire:click"
-    ///             && matches!(attr.value, Some(HtmlAttributeValue::Literal { raw: "", .. }))
-    ///         {
-    ///             cx.error("wire.empty-action", attr.span, "wire:click cannot be empty");
+    /// fn add_wire_check<'a>(check: BladeCheck<'a>) -> BladeCheck<'a> {
+    ///     check.template_check(|cx| {
+    ///         for &attr in cx.html_attributes() {
+    ///             if attr.name == "wire:click"
+    ///                 && matches!(attr.value, Some(HtmlAttributeValue::Literal { raw: "", .. }))
+    ///             {
+    ///                 cx.error("wire.empty-action", attr.span, "wire:click cannot be empty");
+    ///             }
     ///         }
-    ///     }
-    /// });
+    ///     })
+    /// }
+    /// # let _ = add_wire_check;
     /// ```
     pub fn template_check(
         mut self,

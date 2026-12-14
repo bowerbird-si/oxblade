@@ -142,6 +142,12 @@ let abilities = Abilities::for_user(&current_user)
     .await?
     .check("view", PostPolicy::view, &[post.id])
     .await?
+    .check("comment", PostPolicy::comment, &[post.id])
+    .await?
+    .check("share", PostPolicy::share, &[post.id])
+    .await?
+    .check("archive", PostPolicy::archive, &[post.id])
+    .await?
     .check("delete", PostPolicy::delete, &[post.id])
     .await?
     .finish();
@@ -172,18 +178,18 @@ Include `abilities` in your view model or view data, and share guard snapshots w
     <a href="/posts/{{ post.id }}/edit">Edit</a>
 @elsecan('view', post.id)
     <a href="/posts/{{ post.id }}">View</a>
-@elsecanany(['comment', 'share'], post.id)
-    <a href="/posts/{{ post.id }}#discuss">Discuss</a>
-@elsecannot('archive', post.id)
-    <span class="muted">Active</span>
 @endcan
 
 @canany(['edit', 'delete'], post.id)
     <div class="actions">…</div>
+@elsecanany(['comment', 'share'], post.id)
+    <a href="/posts/{{ post.id }}#discuss">Discuss</a>
 @endcanany
 
 @cannot('delete', post.id)
     <span class="muted">Read-only</span>
+@elsecannot('archive', post.id)
+    <span class="muted">Active</span>
 @endcannot
 ```
 

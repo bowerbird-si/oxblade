@@ -11,8 +11,8 @@
 //! let views = MemoryLoader::new().view("hi", "Hello, {{ user }}!");
 //! let env = Environment::builder(views).build();
 //!
-//! let data = BTreeMap::from([("user", "Ada <Lovelace>")]);
-//! assert_eq!(env.render_data("hi", &data)?, "Hello, Ada &lt;Lovelace&gt;!");
+//! let data = BTreeMap::from([("user", "Reader <One>")]);
+//! assert_eq!(env.render_data("hi", &data)?, "Hello, Reader &lt;One&gt;!");
 //! # Ok::<(), oxblade::error::Error>(())
 //! ```
 
