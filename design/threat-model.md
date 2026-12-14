@@ -48,6 +48,16 @@ U+2028 and U+2029, NUL, control characters, attribute breakouts and template syn
   `serde_json` data makes a string trusted (`trust_cannot_be_forged_from_json_data`). Trust is lost when a
   trusted value is rebuilt as a string (`trust_is_lost_when_…`). The adapter's per-view provenance record is
   covered by `crates/oxblade-laravel/tests/wp11_trust.rs`.
+- **Spread-attribute provenance (`ForwardedKeys`).** On template-tag component openers (including aliases,
+  `<x-dynamic-component>`, and tags emitted by template directives), `ComponentContext::forwarded_keys()`
+  records the exact post-merge keys contributed by spread (`{{ attributes }}`) or `:attributes` bags inside
+  the renderer, outside template-writable bindings. It accounts for integer-key re-indexing during
+  forwarding, excludes the routing `"component"` key stripped by `<x-dynamic-component>`, explicitly returns
+  `ForwardedKeys::Unavailable` for legacy `@component` blocks and direct Rust calls, and meters `BTreeSet`
+  recording against the render work budget (`crates/oxblade/tests/wp10_components.rs`).
+- **Compile-to-Rust mode (`oxblade::aot`).** Compiled templates apply the same HTML escaping to `{{ }}`
+  echoes, accept raw markup only via `AotRaw`, and enforce output-byte and loop-iteration ceilings through
+  `AotBudget` (`crates/oxblade/tests/aot.rs`).
 
 ### JSON and JavaScript
 
@@ -62,8 +72,9 @@ U+2028 and U+2029, NUL, control characters, attribute breakouts and template syn
 - An explicit `@json` flag list replaces Blade's default HTML-safe flags. Keep the default flags
   or include `hex_tag`, `hex_amp`, `hex_apos` and `hex_quot` explicitly when embedding JSON in a
   script. `@js` always adds its required flags.
-- Borrowed JSON integers through `u64::MAX` are emitted as exact decimal digits. JavaScript numbers can
-  lose precision above `2^53 - 1` when read back, including through `JSON.parse`.
+- Borrowed JSON integers through `u64::MAX` are emitted as exact decimal digits in `@json`, `@js`,
+  ordinary echoes, component attributes, and `Value::display` without `f64` rounding. JavaScript numbers
+  can lose precision above `2^53 - 1` when read back, including through `JSON.parse`.
 - JSON encoding is iterative and charges output and expansion. Exceeding either render limit
   returns `ErrorKind::Limit`. The encoding depth is the directive's own argument (default 512).
   In partial-output mode the encoder can continue past that depth, as in Blade.
@@ -139,6 +150,36 @@ built-in JSON translator, the matcher checks its state limit before allocating e
 The state ceiling follows the remaining output byte budget with a floor of 64 states and a ceiling
 of 32,768. Exceeding either cap returns `ErrorKind::Limit`.
 
+Pre-allocation output checks also gate encoding helpers (`str::to_base64`, `.to_base64()`,
+`php::base64_encode`, `php::bin2hex`), returning `LimitKind::Output` before allocating when the
+encoded byte count exceeds `Limits::output` or overflows `usize` (`crates/oxblade/tests/wpfmt_bridge.rs`).
+On `PhpCollection` handles, `offset_unset` charges the O(N) `IndexMap::shift_remove` tail shift against
+the render work budget before mutating, and `nested_collection_depth` / `pipe_through` unwrap
+transparent `Object::underlying()` wrappers (`crates/oxblade/tests/wp122_collection_handles.rs`).
+`MessageBag::has()` and `@error` use linear-time `*` wildcard matching (no backtracking regex) and
+meter native sequence/object entry lookups against the work budget (`crates/oxblade/tests/wp63_compat.rs`).
+
+Non-recursive render phases in `oxblade` and `oxblade-laravel` are split into `#[inline(never)]`
+helpers with boxed per-render structs so recursive directives invoking `render_view_with_request` hit
+`LimitKind::Depth` cleanly even in debug builds (`crates/oxblade-laravel/tests/nested_views.rs`).
+Downstream wrappers that validate and compact borrowed `RequestContext` maps can call
+`RequestContext::clone_host_state()` to preserve `budget`, `environment`, `locale`, and copy-on-write
+private `context_attachments` while initializing all caller maps empty, avoiding cloning
+deletion-sparse or over-reserved `IndexMap` backing tables (`crates/oxblade/tests/minimal_features.rs`).
+
+### Static checking hooks and adapter guards
+
+- **`blade:check` package hooks (`TemplateCheck`).** Companion packages inspect visited templates
+  through `TemplateCheckContext` without accessing internal `oxblade::ast` types.
+  `TemplateCheckContext::html_attributes()` scans raw UTF-8 bytes in linear time (using `NoCloser`
+  memoization against quadratic unterminated-construct blowup), skips Blade comments, `@verbatim`,
+  `@php`, `@code`, `<script>`, `<style>`, and raw PHP tags, and classifies interpolated values as
+  `HtmlAttributeValue::Dynamic`. `Report::add` includes `DiagnosticKind` in deduplication so a warning
+  cannot mask an error at the same code and span (`crates/oxblade-laravel/tests/wp67_template_checks.rs`).
+- **Single `laravel-rust-core` resolution.** CI verifies that `oxblade-laravel`'s normal dependency
+  graph resolves to a single `laravel-rust-core` copy while temporary `core_compat.rs` hooks wait on
+  upstream framework APIs.
+
 Parser nesting needs no limit setting: 100,000 nested `@if`, loops, parentheses, lists, operators, prefixes,
 method chains, components and `<div>`s end in a value or an error on a 2 MiB thread stack
 (`crates/oxblade/tests/wp17_limits.rs`).
@@ -212,7 +253,10 @@ See [the restricted policy design](decisions/restricted-policy.md).
 - Fuzzing, on rz or in CI, never on the Pi: `fuzz/seed.py` fills `fuzz/corpus` from `conformance/cases`, then
   `RUSTC_BOOTSTRAP=1 cargo fuzz run <target> --fuzz-dir fuzz -- -max_len=16384 -timeout=30`. Targets:
   `lex_parse`, `expressions`, `render`, `escape`, `json_js`, `migrate_cli`, `restricted`. A crash lands in
-  `fuzz/artifacts/<target>/`.
+  `fuzz/artifacts/<target>/`. On 2026-12-14 against `0.6.6` (`-max_len=16384 -timeout=30`, ~48–50 s per
+  target with ASan enabled), parser and compiler targets completed with 0 OOMs, 0 timeouts, and 0 crashes:
+  `lex_parse` (30,254 execs, cov 6,337), `expressions` (100,218 execs, cov 19,569), `render` (30,261 execs,
+  cov 29,081), and `restricted` (441,698 execs, cov 3,589).
 - An outside review of the escaping and the trusted-markup design is still due before 1.0.
 
 ## Reporting a problem

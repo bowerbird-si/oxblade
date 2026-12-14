@@ -90,20 +90,20 @@ When one HTTP response performs multiple synchronous renders (for example, disco
 
 The standalone harness in `benches/comparison/` compares `oxblade` (runtime JSON, runtime zero-copy `TemplateData`, and ahead-of-time `oxblade::aot`) against two other runtime template interpreters (`minijinja` 3.1.0, `rustblade` 0.5.0 runtime) and three other compile-to-Rust template engines (`rustblade` 0.5.0 `view!`, `askama` 0.16.1, `sailfish` 0.11.9) across eight scenarios. Every scenario asserts equivalent HTML output across all engines before timing (Askama's default HTML escaper emits numeric entities such as `&#38;` rather than `&amp;`; those are normalized only in the pre-benchmark check).
 
-Measured on 2026-12-08 on an AMD Ryzen 5 3600 (6 cores / 12 logical CPUs, Linux x86_64) with `rustc 1.100.0`. Warm render times are Criterion medians in microseconds (`new/estimates.json`).
+Measured on 2026-12-14 on an AMD Ryzen 5 3600 (6 cores / 12 logical CPUs, Linux x86_64) with `rustc 1.100.0` against `oxblade 0.6.6` (identical runtime code to `0.6.5`). Warm render times are Criterion medians in microseconds (`new/estimates.json`).
 
 | Scenario | oxblade runtime (µs) | oxblade compiled (µs) | MiniJinja 3.1 (µs) | RustBlade runtime (µs) | RustBlade compiled (µs) | Askama 0.16 (µs) | Sailfish 0.11 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Plain text | 0.365 | 0.015 | 0.222 | 0.381 | 0.038 | 0.019 | 0.021 |
-| Interpolation | 1.021 | 0.132 | 0.549 | 0.771 | 0.194 | 0.188 | 0.051 |
-| Conditionals | 1.289 | 0.197 | 0.549 | 1.003 | 0.289 | 0.187 | 0.057 |
-| 1,000-row loop | 290.574 | 89.955 | 318.390 | 293.573 | 78.553 | 69.545 | 24.070 |
-| 1,000 includes | 819.629 | 94.010 | 473.180 | 627.248 | 84.001 | 62.427 | 23.719 |
-| Layout | 2.154 | 0.431 | 1.213 | 2.120 | 0.367 | 0.119 | — |
-| 1,000 components / macros | 923.080 | 93.195 | 898.462 | 1,501.923 | 126.978 | 66.811 | — |
-| Rust struct to HTML, 1,000 rows | 520.789 (227.785 native) | 88.635 | 419.924 | 608.867 | 84.979 | 70.788 | 24.161 |
+| Plain text | 0.393 | 0.022 | 0.219 | 0.389 | 0.039 | 0.023 | 0.021 |
+| Interpolation | 1.104 | 0.137 | 0.563 | 0.770 | 0.208 | 0.153 | 0.055 |
+| Conditionals | 1.403 | 0.273 | 0.567 | 1.079 | 0.282 | 0.154 | 0.058 |
+| 1,000-row loop | 316.819 | 90.720 | 302.611 | 297.220 | 82.574 | 59.472 | 24.560 |
+| 1,000 includes | 886.535 | 93.495 | 492.023 | 635.145 | 82.862 | 54.984 | 24.005 |
+| Layout | 2.325 | 0.474 | 1.220 | 2.126 | 0.383 | 0.106 | — |
+| 1,000 components / macros | 965.984 | 96.374 | 870.045 | 1,605.520 | 137.427 | 56.233 | — |
+| Rust struct to HTML, 1,000 rows | 540.493 (246.320 native) | 106.283 | 465.645 | 771.751 | 101.442 | 68.510 | 26.639 |
 
-Compile time and release binary size for a minimal single-engine binary rendering the 1,000-row loop (`cargo build --release -j 2 --offline`, `CARGO_INCREMENTAL=0`, `PCRE2_SYS_STATIC=1`):
+Compile time and release binary size measured on 2026-12-08 for a minimal single-engine binary rendering the 1,000-row loop (`cargo build --release -j 2 --offline`, `CARGO_INCREMENTAL=0`, `PCRE2_SYS_STATIC=1`):
 
 | Engine | Clean build (`-j 2`) | 1-line template edit | Unstripped binary | Stripped binary |
 | --- | ---: | ---: | ---: | ---: |

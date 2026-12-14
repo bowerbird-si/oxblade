@@ -366,6 +366,30 @@ runs with active `AotBudget` output and iteration limits:
 | 1,000 components / macros | 923.080 | 93.195 | 9.9× | 126.978 | 66.811 | — |
 | Rust struct to HTML, 1,000 rows | 520.789 | 88.635 | 5.9× | 84.979 | 70.788 | 24.161 |
 
+## 0.6.6 render medians (2026-12-14)
+
+Refreshed on 2026-12-14 on the same AMD Ryzen 5 3600 host (`rustc 1.100.0`, shared-host load
+`17.38, 19.98, 14.97`) against `oxblade 0.6.6` (identical runtime code to `0.6.5`; `0.6.6` is
+documentation-only) using `benches/comparison` (`engines`, `--warm-up-time 0.5 --measurement-time 1.0 --sample-size 20 --nresamples 10000 --noplot`, Criterion medians from `new/estimates.json` in microseconds).
+
+| Scenario | `oxblade` runtime (µs) | `oxblade_compiled` (µs) | Speedup vs runtime | MiniJinja 3.1 (µs) | RustBlade runtime (µs) | RustBlade compiled (µs) | Askama 0.16 (µs) | Sailfish 0.11 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain text | 0.393 | 0.022 | 17.9× | 0.219 | 0.389 | 0.039 | 0.023 | 0.021 |
+| Interpolation | 1.104 | 0.137 | 8.1× | 0.563 | 0.770 | 0.208 | 0.153 | 0.055 |
+| Conditionals | 1.403 | 0.273 | 5.1× | 0.567 | 1.079 | 0.282 | 0.154 | 0.058 |
+| 1,000-row loop | 316.819 | 90.720 | 3.5× | 302.611 | 297.220 | 82.574 | 59.472 | 24.560 |
+| 1,000 includes | 886.535 | 93.495 | 9.5× | 492.023 | 635.145 | 82.862 | 54.984 | 24.005 |
+| Layout | 2.325 | 0.474 | 4.9× | 1.220 | 2.126 | 0.383 | 0.106 | — |
+| 1,000 components / macros | 965.984 | 96.374 | 10.0× | 870.045 | 1,605.520 | 137.427 | 56.233 | — |
+| Rust struct to HTML, 1,000 rows | 540.493 (246.320 native) | 106.283 | 5.1× | 465.645 | 771.751 | 101.442 | 68.510 | 26.639 |
+
+Across the `0.5.0`–`0.6.6` hardening changes (spread-key provenance, `u64` integer formatting,
+pre-allocation encoding limits, `MessageBag::has()` metering, and nested-render stack-frame
+splitting), warm medians stay within normal shared-host variance of the `0.5.0` baseline:
+zero-copy `oxblade_native` (`246.3 µs`) remains 2.19× faster than the JSON path (`540.5 µs`) and
+1.89× faster than MiniJinja (`465.6 µs`), and `oxblade_compiled` (`oxblade::aot`) delivers
+3.5×–17.9× speedups over runtime rendering while preserving active `AotBudget` limits.
+
 ### Reproduce multi-engine comparison
 
 ```sh
