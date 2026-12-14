@@ -77,6 +77,21 @@ impl<'a> BladeCheck<'a> {
     }
 
     /// Registers an additional static template check callback for this check run.
+    ///
+    /// ```
+    /// use oxblade::check::HtmlAttributeValue;
+    /// use oxblade_laravel::BladeEngine;
+    ///
+    /// let _engine = BladeEngine::new().template_check(|cx| {
+    ///     for &attr in cx.html_attributes() {
+    ///         if attr.name == "wire:click"
+    ///             && matches!(attr.value, Some(HtmlAttributeValue::Literal { raw: "", .. }))
+    ///         {
+    ///             cx.error("wire.empty-action", attr.span, "wire:click cannot be empty");
+    ///         }
+    ///     }
+    /// });
+    /// ```
     pub fn template_check(
         mut self,
         check: impl Fn(&mut oxblade::check::TemplateCheckContext<'_, '_>) + Send + Sync + 'static,

@@ -1,4 +1,23 @@
 //! Runtime value representations. Evaluation lives in the evaluator.
+//!
+//! ```
+//! use oxblade::{
+//!     engine::Environment,
+//!     loader::MemoryLoader,
+//!     value::{Value, ValueMap},
+//! };
+//!
+//! let views = MemoryLoader::new().view("card", "{{ title }} ({{ count }})");
+//! let env = Environment::builder(views).build();
+//!
+//! let title = String::from("Guides");
+//! let mut data = ValueMap::new();
+//! data.insert("title".into(), Value::borrowed(&title));
+//! data.insert("count".into(), Value::Int(12));
+//!
+//! assert_eq!(env.render("card", data)?, "Guides (12)");
+//! # Ok::<(), oxblade::error::Error>(())
+//! ```
 
 use crate::error::LimitDiagnostic;
 use indexmap::IndexMap;

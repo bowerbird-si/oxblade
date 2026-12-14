@@ -159,6 +159,28 @@ For a registered `#[oxblade::component]` with a default view, the checker uses i
 
 Computed component names and custom output hooks are unchecked at the component call. For registrations without checker metadata, bare calls in a possible default class view are unchecked only on the class path. Unresolved migration `todo(...)` calls are always errors. Exposed method argument and result types are not inferred from Rust signatures.
 
+### Package template-check hooks (`TemplateCheck`)
+
+Companion packages can attach custom static template checks to `blade:check` without depending on internal AST types. Register a `TemplateCheck` callback on `EnvironmentBuilder::template_check`, `Checker::add_template_check`, `BladeEngine::template_check`, or `BladeCheck::template_check` (or inside `register_blade_extensions`):
+
+```rust
+use oxblade::check::HtmlAttributeValue;
+use oxblade_laravel::BladeEngine;
+
+let engine = BladeEngine::new().template_check(|cx| {
+    for &attr in cx.html_attributes() {
+        if attr.name == "wire:click"
+            && matches!(attr.value, Some(HtmlAttributeValue::Literal { raw: "", .. }))
+        {
+            cx.error("wire.empty-action", attr.span, "wire:click requires an action")
+                .note("Pass a component method name such as wire:click=\"save\".");
+        }
+    }
+});
+```
+
+Each callback runs once per visited template after built-in checks and receives a `TemplateCheckContext` providing `view_name()`, `source_name()`, `file()`, `source()`, `html_attributes()`, and diagnostic builders (`emit`, `error`, `warn`, `unchecked`) returning a `DiagnosticHandle` for optional `.note(...)` and `.fix(...)` attachments. `html_attributes()` lazily scans statically named HTML and component attributes once per view, skipping Blade comments, `@verbatim`, `@php`, `@code`, `<script>`, and `<style>` bodies, and distinguishes `HtmlAttributeValue::Literal` from `HtmlAttributeValue::Dynamic`.
+
 ### Unchecked paths and debug directives
 
 The check report lists paths that rely on runtime data, including computed names, untyped helper or directive signatures and operations whose result depends on values supplied at render time.

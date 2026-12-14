@@ -824,9 +824,25 @@ condition!(A: a, B: b, C: c, D: d, E: e);
 condition!(A: a, B: b, C: c, D: d, E: e, G: g);
 
 impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
-    /// Registers a template expansion with positional placeholders and an optional `{args}`.
+    /// Registers a template expansion with positional placeholders (`{0}`, `{1}`, …) and an
+    /// optional `{args}`.
     ///
     /// Returns an error if the name is reserved as a block directive's closer.
+    ///
+    /// ```
+    /// use oxblade::{engine::Environment, loader::MemoryLoader};
+    /// use serde_json::json;
+    ///
+    /// let views = MemoryLoader::new().view("v", "@shout(name)");
+    /// let env = Environment::builder(views)
+    ///     .directive("shout", "<strong>{{ {0} }}!</strong>")?
+    ///     .build();
+    /// assert_eq!(
+    ///     env.render_json("v", &json!({ "name": "Ada" }))?,
+    ///     "<strong>Ada!</strong>"
+    /// );
+    /// # Ok::<(), oxblade::error::Error>(())
+    /// ```
     pub fn directive(mut self, name: &str, template: impl Into<String>) -> Result<Self> {
         self.clear_inline(name)?;
         self.0.directives.register_exact_directive(name, true);
@@ -1130,9 +1146,24 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         Ok(())
     }
 
-    /// Registers a typed Blade condition and its unless, else, and end directives.
+    /// Registers a typed Blade condition (`@<name>`, `@else<name>`, `@unless<name>`, `@end<name>`).
     ///
     /// Returns an error if any of these names already closes a block directive.
+    ///
+    /// ```
+    /// use oxblade::{engine::Environment, loader::MemoryLoader};
+    /// use serde_json::json;
+    ///
+    /// let views = MemoryLoader::new().view(
+    ///     "v",
+    ///     "@feature('beta')on @elsefeature('alpha')alpha @else off @endfeature",
+    /// );
+    /// let env = Environment::builder(views)
+    ///     .condition("feature", |flag: String| flag == "beta")?
+    ///     .build();
+    /// assert_eq!(env.render_json("v", &json!({}))?.trim(), "on");
+    /// # Ok::<(), oxblade::error::Error>(())
+    /// ```
     pub fn condition<Args>(mut self, name: &str, callback: impl Condition<Args>) -> Result<Self> {
         self.register_condition_name(name)?;
         Arc::make_mut(&mut self.0.extensions)
@@ -1223,6 +1254,22 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// added after the precompiler itself. Without a stable identity, the transform runs again on
     /// each render; use [`Self::precompiler_with_context_and_registration`] for a cacheable
     /// deterministic transform.
+    ///
+    /// ```
+    /// use oxblade::{engine::Environment, loader::MemoryLoader};
+    /// use serde_json::json;
+    ///
+    /// let views = MemoryLoader::new().view("v", "ns={{ ns }}");
+    /// let env = Environment::builder(views)
+    ///     .precompiler_with_context(|source, cx| {
+    ///         let prefix = cx.tag_namespace("ui").unwrap_or("none");
+    ///         source.replace("{{ ns }}", prefix)
+    ///     })
+    ///     .tag_namespace("ui", "ui::")?
+    ///     .build();
+    /// assert_eq!(env.render_json("v", &json!({}))?, "ns=ui::");
+    /// # Ok::<(), oxblade::error::Error>(())
+    /// ```
     pub fn precompiler_with_context(
         self,
         callback: impl for<'a> Fn(&str, PrecompilerContext<'a>) -> String + Send + Sync + 'static,
@@ -1356,6 +1403,24 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     ///
     /// Returned data must be safe to drop after bounded serialization. See
     /// [`crate::engine::Environment::shape_data`] for the serialization requirements.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use oxblade::{engine::Environment, loader::MemoryLoader};
+    /// use serde_json::json;
+    ///
+    /// let views = MemoryLoader::new().view("posts.index", "{{ app_name }}: {{ heading }}");
+    /// let env = Environment::builder(views)
+    ///     .composer(["posts.*"], |_| {
+    ///         BTreeMap::from([("app_name", "Catalog")])
+    ///     })
+    ///     .build();
+    /// assert_eq!(
+    ///     env.render_json("posts.index", &json!({ "heading": "Books" }))?,
+    ///     "Catalog: Books"
+    /// );
+    /// # Ok::<(), oxblade::error::Error>(())
+    /// ```
     pub fn composer<I, P, F, T>(mut self, patterns: I, callback: F) -> Self
     where
         I: IntoIterator<Item = P>,

@@ -2,6 +2,22 @@
 //!
 //! The merge and rendering rules follow Laravel's MIT-licensed
 //! `Illuminate\View\ComponentAttributeBag` and `AppendableAttributeValue`.
+//!
+//! ```
+//! use oxblade::attributes::{AttributeBag, AttributeValue, Attributes, CssEntry};
+//!
+//! let mut supplied = Attributes::new();
+//! supplied.insert("class".into(), AttributeValue::from("featured"));
+//! supplied.insert("data-id".into(), AttributeValue::from("42"));
+//! supplied.insert("type".into(), AttributeValue::from("submit"));
+//!
+//! let bag = AttributeBag::new(supplied)
+//!     .class(&[CssEntry::Always("btn"), CssEntry::If("btn-primary", true)])?
+//!     .except(&["type"]);
+//!
+//! assert_eq!(bag.to_html()?, r#"class="btn btn-primary featured" data-id="42""#);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::error::LimitDiagnostic;
 use std::{borrow::Cow, fmt, ops::Index};

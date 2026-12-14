@@ -4,6 +4,57 @@
 //! owning `Program`. Where the block stands, the engine binds the target name to a
 //! `TemplateClosure` until the end of the enclosing view. Each call enters the body in a
 //! renderer of its own and returns trusted HTML. See `design/decisions/issue-56-template-closures.md`.
+//!
+//! ```
+//! use oxblade::{
+//!     closures::{ClosureHeader, ClosureHeaderError, ClosureParameter, ClosureStyle},
+//!     engine::Environment,
+//!     loader::MemoryLoader,
+//!     region::Registration,
+//! };
+//! use serde_json::json;
+//!
+//! let views = MemoryLoader::new().view(
+//!     "page",
+//!     "@define(badge(label))<span class=\"badge\">{{ label }}</span>@enddefine\
+//!      {{ badge(title) }}",
+//! );
+//! let env = Environment::builder(views)
+//!     .closure_directive(
+//!         "define",
+//!         "enddefine",
+//!         Registration::new("doc.define", "1"),
+//!         ClosureStyle::default(),
+//!         |opener| {
+//!             let open = opener.find('(').ok_or_else(|| ClosureHeaderError {
+//!                 message: "expected parameter list".into(),
+//!                 offset: 0,
+//!             })?;
+//!             let close = opener.rfind(')').ok_or_else(|| ClosureHeaderError {
+//!                 message: "unclosed parameter list".into(),
+//!                 offset: open,
+//!             })?;
+//!             let target = opener[..open].trim();
+//!             let param = opener[open + 1..close].trim();
+//!             Ok(ClosureHeader {
+//!                 target: target.into(),
+//!                 target_offset: opener.find(target).unwrap_or(0),
+//!                 parameters: vec![ClosureParameter {
+//!                     name: param.into(),
+//!                     offset: open + 1,
+//!                     default: None,
+//!                 }],
+//!             })
+//!         },
+//!     )?
+//!     .build();
+//!
+//! assert_eq!(
+//!     env.render_json("page", &json!({ "title": "New" }))?,
+//!     r#"<span class="badge">New</span>"#
+//! );
+//! # Ok::<(), oxblade::error::Error>(())
+//! ```
 
 use std::{ops::Range, rc::Rc, sync::Arc};
 

@@ -3,6 +3,22 @@
 //! The evaluator supplies the render clock through [function_with_clock] and attaches call-site
 //! spans to errors returned here.
 //!
+//! ```
+//! use oxblade::{engine::Environment, loader::MemoryLoader};
+//! use serde_json::json;
+//!
+//! let views = MemoryLoader::new().view(
+//!     "fmt",
+//!     "{{ str::slug(title) }}|{{ number::abbreviate(views) }}|{{ php::number_format(price, 2) }}",
+//! );
+//! let env = Environment::builder(views).build();
+//! let html = env.render_json(
+//!     "fmt",
+//!     &json!({ "title": "Hello World!", "views": 12000, "price": 19.5 }),
+//! )?;
+//! assert_eq!(html, "hello-world|12K|19.50");
+//! # Ok::<(), oxblade::error::Error>(())
+//! ```
 mod arguments;
 mod character_offsets;
 mod dates;

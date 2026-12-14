@@ -26,6 +26,16 @@ struct PackageExtensions(Vec<Configure>);
 /// registers extensions such as helpers, directives and components. View directories are
 /// registered separately through Laravel's registrar.
 ///
+/// ```
+/// use laravel::config::Config;
+/// use oxblade_laravel::try_register_blade_extensions;
+///
+/// let mut config = Config::default();
+/// try_register_blade_extensions(&mut config, |builder, _config| {
+///     builder.tag_namespace("pkg", "pkg::")
+/// });
+/// ```
+///
 /// [service provider configuration hook]: laravel::foundation::ServiceProvider::config
 pub fn register_blade_extensions(
     config: &mut Config,

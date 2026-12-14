@@ -270,7 +270,7 @@ impl<'a> ComponentOpener<'a> {
     }
 }
 
-/// Provenance of attribute keys contributed by spread (`{{ $attributes }}`) or `:attributes`
+/// Provenance of attribute keys contributed by spread (`{{ attributes }}`) or `:attributes`
 /// [`AttributeBag`] values on a component's opening tag.
 ///
 /// Explicitly distinguishes a tag invocation where provenance was captured (even if no keys were
@@ -280,6 +280,37 @@ impl<'a> ComponentOpener<'a> {
 /// Recorded keys match the exact post-merge keys present in [`ComponentContext::attributes`] —
 /// including integer-named attributes re-indexed alongside local attributes during forwarding,
 /// and excluding the routing `"component"` attribute stripped by `<x-dynamic-component>`.
+///
+/// ```
+/// use oxblade::{
+///     engine::Environment,
+///     extend::{ForwardedKeys, PrefixComponentRender},
+///     loader::MemoryLoader,
+/// };
+/// use serde_json::json;
+///
+/// let views = MemoryLoader::new()
+///     .view(
+///         "components.wrapper",
+///         r#"<widgets:item id="local" {{ attributes }} />"#,
+///     )
+///     .view("page", r#"<x-wrapper data-extra="yes" />"#);
+///
+/// let env = Environment::builder(views)
+///     .tag_namespace("widgets", "widgets")?
+///     .component_prefix("widgets", |_, suffix, cx, out| {
+///         let forwarded = match cx.forwarded_keys() {
+///             ForwardedKeys::Recorded(keys) => keys.contains("data-extra") && !keys.contains("id"),
+///             _ => false,
+///         };
+///         out.escaped(&format!("{suffix}:{forwarded}"))?;
+///         Ok(PrefixComponentRender::Direct)
+///     })
+///     .build();
+///
+/// assert_eq!(env.render_json("page", &json!({}))?, "item:true");
+/// # Ok::<(), oxblade::error::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ForwardedKeys<'a> {
@@ -418,7 +449,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     }
 
     /// Returns the provenance of attribute keys contributed to this opening tag by spread
-    /// (`{{ $attributes }}`) or `:attributes` bags.
+    /// (`{{ attributes }}`) or `:attributes` bags.
     ///
     /// Recorded keys match the exact keys produced in [`Self::attributes`] from forwarded bags
     /// (accounting for integer-key re-indexing during forwarding, and excluding the routing

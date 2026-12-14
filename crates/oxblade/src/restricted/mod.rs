@@ -89,6 +89,23 @@ impl RestrictedEnvironmentBuilder {
 ///
 /// Templates run under a fixed, small expression language with no access to
 /// application code, loaders, request context, or ambient bindings.
+///
+/// ```
+/// use oxblade::engine::{EnvironmentBuilder, RestrictedPolicy};
+/// use serde_json::json;
+///
+/// let env = EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build();
+/// let data = json!({ "name": "Ada", "items": ["alpha", "beta"] });
+/// let map = data.as_object().unwrap();
+///
+/// let template = "Hello {{ name }}: @foreach(item in items){{ item }} @endforeach";
+/// env.check_str(template)?;
+/// assert_eq!(env.render_str(template, map)?, "Hello Ada: alpha beta ");
+///
+/// // Unsafe or host-reaching directives are rejected before rendering.
+/// assert!(env.check_str("@php echo 1; @endphp").is_err());
+/// # Ok::<(), oxblade::error::Error>(())
+/// ```
 #[derive(Debug)]
 pub struct RestrictedEnvironment {
     env_id: u64,

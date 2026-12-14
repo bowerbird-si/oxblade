@@ -1,4 +1,24 @@
 //! Source-aware diagnostics shared by compilation and rendering.
+//!
+//! ```
+//! use oxblade::{
+//!     engine::{Environment, Limits, Options},
+//!     error::{ErrorKind, LimitKind},
+//!     loader::MemoryLoader,
+//! };
+//! use serde_json::json;
+//!
+//! let views = MemoryLoader::new().view("big", "{{ text }}");
+//! let env = Environment::builder(views)
+//!     .options(Options::default().with_limits(Limits::default().with_output(8)))
+//!     .build();
+//!
+//! let err = env
+//!     .render_json("big", &json!({ "text": "more than eight bytes" }))
+//!     .unwrap_err();
+//! assert_eq!(err.kind, ErrorKind::Limit);
+//! assert_eq!(err.limit_kind(), Some(LimitKind::Output));
+//! ```
 
 use crate::span::{Location, Span};
 use std::{cell::Cell, fmt};

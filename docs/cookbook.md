@@ -618,6 +618,93 @@ assert_eq!(
 
 Always authenticate `snapshot_bytes` (for example with an HMAC over the whole snapshot) before calling `MarkedHtml::from_trusted_bytes`: the embedded BLAKE3 checksum detects corruption, not forgery. If `from_trusted_bytes` returns `Ok(None)`, treat the snapshot as stale and remount. Passing `Value::marked_html(restored)` into a clean `Environment::render` emits `<b>slot</b>` with zero marker leakage.
 
+## Render untrusted templates under `RestrictedPolicy::v1`
+
+**Goal:** Check and render user-supplied template strings over explicit JSON data without exposing application helpers, loaders, or host state.
+
+```rust
+use oxblade::engine::{EnvironmentBuilder, RestrictedPolicy};
+use serde_json::json;
+
+let env = EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build();
+let data = json!({ "customer": "Ada", "items": ["Desk", "Lamp"] });
+let map = data.as_object().unwrap();
+
+let source = "Hi {{ customer }}: @foreach(item in items)[{{ item }}]@endforeach";
+env.check_str(source)?;
+let html = env.render_str(source, map)?;
+assert_eq!(html, "Hi Ada: [Desk][Lamp]");
+
+// Disallowed directives are rejected statically before rendering.
+assert!(env.check_str("@include('secret')").is_err());
+```
+
+## Validate spread attributes with `forwarded_keys()`
+
+**Goal:** Distinguish attributes written literally on a component tag from keys forwarded via `{{ attributes }}` or `:attributes` spreads (including tags emitted by template directives).
+
+```rust
+use oxblade::{
+    engine::Environment,
+    extend::{ForwardedKeys, PrefixComponentRender},
+    loader::MemoryLoader,
+};
+use serde_json::json;
+
+let views = MemoryLoader::new()
+    .view("components.box", r#"<widgets:card id="local" {{ attributes }} />"#)
+    .view("page", r#"<x-box data-role="summary" />"#);
+
+let env = Environment::builder(views)
+    .tag_namespace("widgets", "widgets")?
+    .component_prefix("widgets", |_, suffix, cx, out| {
+        let keys = cx
+            .forwarded_keys()
+            .as_recorded()
+            .expect("tag invocation records forwarded keys");
+        assert!(keys.contains("data-role"));
+        assert!(!keys.contains("id"));
+        out.escaped(suffix)?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+assert_eq!(env.render_json("page", &json!({}))?, "card");
+```
+
+## Compact borrowed request maps with `RequestContext::clone_host_state()`
+
+**Goal:** Preserve `budget`, `environment`, `locale`, and private `context_attachments` in a wrapper while rebuilding bounded/compacted request maps without cloning the caller's original maps first.
+
+```rust
+use oxblade::{
+    engine::{Limits, RenderBudget, RequestContext},
+    value::{Value, ValueMap},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+struct HostTag(&'static str);
+
+let mut raw_session = ValueMap::with_capacity(64);
+raw_session.insert("theme".into(), Value::string("dark"));
+let incoming = RequestContext::new()
+    .with_budget(RenderBudget::new(Limits::default().with_work(10_000)))
+    .with_environment("staging")
+    .with_locale("nl_BE")
+    .with_session(raw_session)
+    .with_context_attachment(HostTag("wrapper"));
+
+let mut compacted = incoming.clone_host_state();
+assert_eq!(compacted.session.capacity(), 0);
+assert_eq!(compacted.context_attachment::<HostTag>(), Some(&HostTag("wrapper")));
+compacted.session = incoming
+    .session
+    .iter()
+    .map(|(k, v)| (k.clone(), v.clone()))
+    .collect();
+assert_eq!(compacted.session.len(), 1);
+```
+
 ## Next steps
 
 - Review all template directives and expressions in [Templates and expressions](templates-and-expressions.md).

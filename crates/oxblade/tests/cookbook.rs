@@ -574,3 +574,81 @@ fn recipe_marked_slots_and_lazy_slot_persistence() {
         "<!--[if BLOCK]><![endif]--><b>slot</b><!--[if ENDBLOCK]><![endif]-->"
     );
 }
+
+#[test]
+fn recipe_restricted_policy_untrusted_templates() {
+    use oxblade::engine::{EnvironmentBuilder, RestrictedPolicy};
+
+    let env = EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build();
+    let data = json!({ "customer": "Ada", "items": ["Desk", "Lamp"] });
+    let map = data.as_object().unwrap();
+
+    let source = "Hi {{ customer }}: @foreach(item in items)[{{ item }}]@endforeach";
+    env.check_str(source).unwrap();
+    let html = env.render_str(source, map).unwrap();
+    assert_eq!(html, "Hi Ada: [Desk][Lamp]");
+
+    assert!(env.check_str("@include('secret')").is_err());
+}
+
+#[test]
+fn recipe_validate_spread_attributes_with_forwarded_keys() {
+    use oxblade::extend::PrefixComponentRender;
+
+    let views = MemoryLoader::new()
+        .view(
+            "components.box",
+            r#"<widgets:card id="local" {{ attributes }} />"#,
+        )
+        .view("page", r#"<x-box data-role="summary" />"#);
+
+    let env = Environment::builder(views)
+        .tag_namespace("widgets", "widgets")
+        .unwrap()
+        .component_prefix("widgets", |_, suffix, cx, out| {
+            let keys = cx
+                .forwarded_keys()
+                .as_recorded()
+                .expect("tag invocation records forwarded keys");
+            assert!(keys.contains("data-role"));
+            assert!(!keys.contains("id"));
+            out.escaped(suffix)?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+
+    assert_eq!(env.render_json("page", &json!({})).unwrap(), "card");
+}
+
+#[test]
+fn recipe_compact_request_maps_with_clone_host_state() {
+    use oxblade::{
+        engine::{RenderBudget, RequestContext},
+        value::{Value, ValueMap},
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct HostTag(&'static str);
+
+    let mut raw_session = ValueMap::with_capacity(64);
+    raw_session.insert("theme".into(), Value::string("dark"));
+    let incoming = RequestContext::new()
+        .with_budget(RenderBudget::new(Limits::default().with_work(10_000)))
+        .with_environment("staging")
+        .with_locale("nl_BE")
+        .with_session(raw_session)
+        .with_context_attachment(HostTag("wrapper"));
+
+    let mut compacted = incoming.clone_host_state();
+    assert_eq!(compacted.session.capacity(), 0);
+    assert_eq!(
+        compacted.context_attachment::<HostTag>(),
+        Some(&HostTag("wrapper"))
+    );
+    compacted.session = incoming
+        .session
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    assert_eq!(compacted.session.len(), 1);
+}

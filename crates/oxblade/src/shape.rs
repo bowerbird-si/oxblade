@@ -1,4 +1,20 @@
 //! Type descriptions for checking view data and component props.
+//!
+//! [`Html`] carries trusted pre-escaped HTML across the template boundary, while [`Text`]
+//! accepts printable scalar values:
+//!
+//! ```
+//! use oxblade::{Html, engine::Environment, loader::MemoryLoader, value::{Value, ValueMap}};
+//!
+//! let views = MemoryLoader::new().view("banner", "{{ badge }}");
+//! let env = Environment::builder(views).build();
+//!
+//! let badge = Html::new("<em>Verified</em>");
+//! let mut data = ValueMap::new();
+//! data.insert("badge".into(), Value::borrowed(&badge));
+//! assert_eq!(env.render("banner", data)?, "<em>Verified</em>");
+//! # Ok::<(), oxblade::error::Error>(())
+//! ```
 
 mod builtins;
 mod registration;

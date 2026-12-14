@@ -3,6 +3,18 @@
 //! Implement or derive [`TemplateData`] on your Rust view models and structs to render
 //! directly from borrowed references (`&T`) without materializing an intermediate
 //! `serde_json::Value` tree.
+//!
+//! ```
+//! use std::collections::BTreeMap;
+//! use oxblade::{engine::Environment, loader::MemoryLoader};
+//!
+//! let views = MemoryLoader::new().view("hi", "Hello, {{ user }}!");
+//! let env = Environment::builder(views).build();
+//!
+//! let data = BTreeMap::from([("user", "Ada <Lovelace>")]);
+//! assert_eq!(env.render_data("hi", &data)?, "Hello, Ada &lt;Lovelace&gt;!");
+//! # Ok::<(), oxblade::error::Error>(())
+//! ```
 
 use std::{
     borrow::Cow,

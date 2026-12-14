@@ -8,6 +8,16 @@ use serde_json::Value;
 use crate::fail;
 
 /// An already evaluated set of policy decisions, keyed by ability and model route key.
+///
+/// Missing entries fail closed so templates cannot accidentally treat an unchecked model as
+/// authorized:
+///
+/// ```
+/// use oxblade_laravel::Abilities;
+///
+/// let snapshot = Abilities::default();
+/// assert!(snapshot.allows("update", "post-1").is_err());
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, oxblade::Shape)]
 #[serde(transparent)]
 pub struct Abilities(BTreeMap<String, BTreeMap<String, bool>>);

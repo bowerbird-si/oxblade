@@ -1,4 +1,18 @@
-//! The Laravel for Rust adapter for oxblade. Owner: WP11.
+//! The Laravel for Rust adapter for oxblade.
+//!
+//! Register [`BladeServiceProvider`] on your Laravel application and configure custom helpers,
+//! directives, tag namespaces, or `blade:check` hooks on [`BladeEngine`]:
+//!
+//! ```
+//! use oxblade_laravel::{BladeEngine, BladeServiceProvider};
+//!
+//! let _provider = BladeServiceProvider::new(|_services| {
+//!     BladeEngine::new()
+//!         .tag_namespace("ui", "ui::")
+//!         .expect("valid namespace")
+//!         .extend(|builder| builder.directive("upper", "{{ ({0}).to_uppercase() }}").unwrap())
+//! });
+//! ```
 
 pub mod pagination;
 pub mod translation;

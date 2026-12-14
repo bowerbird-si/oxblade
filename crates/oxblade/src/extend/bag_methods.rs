@@ -99,6 +99,42 @@ fn valid_method_name(name: &str) -> bool {
 impl<L: Loader> EnvironmentBuilder<L> {
     /// Registers a custom method on the engine's native [`AttributeBag`] receiver.
     ///
+    /// ```
+    /// use oxblade::{
+    ///     check::Signature,
+    ///     engine::Environment,
+    ///     extend::AttributeBagMethod,
+    ///     loader::MemoryLoader,
+    ///     shape::TypeDesc,
+    ///     value::Value,
+    /// };
+    /// use serde_json::json;
+    ///
+    /// let views = MemoryLoader::new()
+    ///     .view("components.field", "{{ attributes.wire_id() }}")
+    ///     .view("page", r#"<x-field wire:id="counter-1" />"#);
+    ///
+    /// let method = AttributeBagMethod::new(
+    ///     "wire_id",
+    ///     Signature::new(vec![], TypeDesc::Option(Box::new(TypeDesc::String))),
+    ///     |bag, _args, _cx| {
+    ///         let id = bag
+    ///             .get("wire:id")
+    ///             .and_then(|v| match v {
+    ///                 oxblade::attributes::AttributeValue::Text(s) => Some(s.clone()),
+    ///                 _ => None,
+    ///             });
+    ///         Ok(id.map(Value::string).unwrap_or(Value::Null))
+    ///     },
+    /// );
+    ///
+    /// let env = Environment::builder(views)
+    ///     .attribute_bag_method(method)?
+    ///     .build();
+    /// assert_eq!(env.render_json("page", &json!({}))?, "counter-1");
+    /// # Ok::<(), oxblade::error::Error>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// Returns an [`ErrorKind::Compile`] error if the name is not a valid method

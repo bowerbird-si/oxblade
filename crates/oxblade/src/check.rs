@@ -1,4 +1,44 @@
 //! Static checking of parsed Blade templates against application-provided shapes.
+//!
+//! # Checking a template against a shape
+//!
+//! ```
+//! use std::{collections::BTreeMap, sync::Arc};
+//! use oxblade::{
+//!     check::{Checker, DiagnosticKind, HtmlAttributeValue, Scope},
+//!     engine::Environment,
+//!     loader::{MemoryLoader, Source},
+//!     shape::{TypeDesc, TypeRegistry},
+//!     span::SourceMap,
+//! };
+//!
+//! let env = Environment::builder(MemoryLoader::new()).build();
+//! let mut sources = SourceMap::new();
+//! let parsed = env.parse_source(
+//!     &Source::new("welcome", r#"<button wire:click="save">{{ name }}</button>"#),
+//!     &mut sources,
+//! )?;
+//! assert!(parsed.errors.is_empty());
+//!
+//! let registry = TypeRegistry::default();
+//! let mut checker = Checker::new(&registry, &sources, &());
+//! checker.add_template_check(Arc::new(|cx| {
+//!     for &attr in cx.html_attributes() {
+//!         if attr.name == "wire:click"
+//!             && matches!(attr.value, Some(HtmlAttributeValue::Literal { raw: "save", .. }))
+//!         {
+//!             cx.warn("demo.action", attr.span, "action inspected");
+//!         }
+//!     }
+//! }));
+//!
+//! let scope = Scope::from(BTreeMap::from([("name".into(), TypeDesc::String)]));
+//! let report = checker.check(&parsed.template, &scope);
+//! assert_eq!(report.diagnostics.len(), 1);
+//! assert_eq!(report.diagnostics[0].kind, DiagnosticKind::Warning);
+//! assert_eq!(report.diagnostics[0].code, "demo.action");
+//! # Ok::<(), oxblade::error::Error>(())
+//! ```
 
 mod components;
 mod diagnostics;

@@ -9,6 +9,25 @@
 //!
 //! For static templates that can be compiled at build time without a runtime interpreter loop,
 //! see [`aot`] (`oxblade::aot::Builder` in `build.rs` plus [`include_compiled_templates!`]).
+//!
+//! # Quick start
+//!
+//! ```
+//! use oxblade::{engine::Environment, loader::MemoryLoader};
+//! use serde_json::json;
+//!
+//! let views = MemoryLoader::new()
+//!     .view("layouts.app", "<main>@yield('content')</main>")
+//!     .view(
+//!         "hello",
+//!         "@extends('layouts.app')@section('content')Hello, {{ name }}!@endsection",
+//!     );
+//!
+//! let env = Environment::builder(views).build();
+//! let html = env.render_json("hello", &json!({ "name": "<Reader>" }))?;
+//! assert_eq!(html, "<main>Hello, &lt;Reader&gt;!</main>");
+//! # Ok::<(), oxblade::error::Error>(())
+//! ```
 
 pub mod aot;
 #[doc(hidden)]
@@ -68,6 +87,38 @@ macro_rules! __oxblade_submit_check_metadata {
     ($($item:tt)*) => {};
 }
 
+/// Procedural macros for class components, exposed methods, and receiver methods.
+///
+/// ```
+/// use oxblade::{Shape, engine::Environment, loader::MemoryLoader};
+/// use serde::{Deserialize, Serialize};
+/// use serde_json::json;
+///
+/// #[derive(Serialize, Deserialize, Shape)]
+/// struct Greeting {
+///     name: String,
+/// }
+///
+/// #[oxblade::component("greeting")]
+/// impl Greeting {
+///     #[oxblade::expose]
+///     pub fn shout(&self) -> String {
+///         self.name.to_uppercase()
+///     }
+/// }
+///
+/// let views = MemoryLoader::new()
+///     .view("components.greeting", "<strong>{{ shout() }}</strong>")
+///     .view("page", r#"<x-greeting :name="user" />"#);
+/// let env = Environment::builder(views)
+///     .component(Greeting::OXBLADE_COMPONENT)
+///     .build();
+/// assert_eq!(
+///     env.render_json("page", &json!({ "user": "Ada" }))?,
+///     "<strong>ADA</strong>"
+/// );
+/// # Ok::<(), oxblade::error::Error>(())
+/// ```
 #[cfg(feature = "derive")]
 pub use oxblade_macros::{component, expose, methods};
 pub use shape::{Html, Shape, Shared, Text, View, view};

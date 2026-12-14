@@ -114,6 +114,15 @@ impl<'a, 'template> RequestFacts<'a, 'template> {
 }
 
 /// Builds the trusted hidden input for Blade's method directive.
+///
+/// ```
+/// use oxblade_laravel::method_field;
+///
+/// assert_eq!(
+///     method_field("DELETE").as_str(),
+///     r#"<input type="hidden" name="_method" value="DELETE">"#
+/// );
+/// ```
 pub fn method_field(method: &str) -> Html {
     let escaped = escape_form_value(method);
     Html::new(format!(

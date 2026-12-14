@@ -16,6 +16,26 @@ pub const TRUST_KEY: &str = "__oxblade_trust";
 ///
 /// Returns an error when the model cannot serialize to a bounded JSON object.
 /// For the stack-safety requirements on the model, see [`prepare_view`].
+///
+/// ```
+/// use oxblade::{Html, Shape, View};
+/// use oxblade_laravel::view;
+/// use serde::Serialize;
+///
+/// #[derive(Serialize, Shape, View)]
+/// #[view("banners.notice")]
+/// struct Notice {
+///     title: String,
+///     body: Html,
+/// }
+///
+/// let built = view(Notice {
+///     title: "Maintenance".into(),
+///     body: Html::new("<strong>Tonight at 22:00</strong>"),
+/// })?;
+/// assert_eq!(built.name(), "banners.notice");
+/// # Ok::<(), laravel::Error>(())
+/// ```
 #[track_caller]
 pub fn view(model: impl oxblade::View) -> laravel::Result<View> {
     prepare_view(model)?.build()

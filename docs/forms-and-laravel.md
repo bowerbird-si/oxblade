@@ -158,9 +158,13 @@ Include `abilities` in your view model or view data, and share guard snapshots w
 
 @auth('admin')
     <a href="/admin">Admin console</a>
+@elseauth('editor')
+    <a href="/editor">Editor console</a>
 @endauth
 
-@guest
+@guest('admin')
+    <a href="/admin/login">Admin sign in</a>
+@elseguest
     <a href="/register">Create account</a>
 @endguest
 
@@ -168,6 +172,10 @@ Include `abilities` in your view model or view data, and share guard snapshots w
     <a href="/posts/{{ post.id }}/edit">Edit</a>
 @elsecan('view', post.id)
     <a href="/posts/{{ post.id }}">View</a>
+@elsecanany(['comment', 'share'], post.id)
+    <a href="/posts/{{ post.id }}#discuss">Discuss</a>
+@elsecannot('archive', post.id)
+    <span class="muted">Active</span>
 @endcan
 
 @canany(['edit', 'delete'], post.id)
@@ -185,6 +193,7 @@ Include `abilities` in your view model or view data, and share guard snapshots w
 - `@context('tenant') <span>{{ value }}</span> @endcontext` reads public Laravel context keys (hidden keys added with `laravel::context::add_hidden` are never exposed).
 - `@env('local') … @endenv`, `@env(['local', 'staging']) … @endenv` and `@production … @endproduction` match `APP_ENV`.
 - `{{ csp_nonce() }}` prints the nonce registered with `laravel::view::use_csp_nonce(...)`.
+- `@vite(['resources/css/app.css', 'resources/js/app.js'])` (or `@vite('resources/js/app.js', 'build')`) and `@viteReactRefresh` emit Vite asset and React refresh tags via `oxblade-laravel`'s built-in Vite integration. `@fonts(...)` dispatches to a registered `fonts` helper when an application or package supplies one.
 
 ## Translations
 

@@ -11,6 +11,20 @@
 //! and adapt `mail::strip_tags` to a trusted fragment in the text render only.
 //! Select the mail format explicitly and retain ordinary Blade echo escaping
 //! until the text post-processing step.
+//!
+//! ```
+//! use oxblade_mail::{parse_markdown, render_html, render_text, strip_tags};
+//!
+//! let body = parse_markdown("# Order #42\n\nThank you for your **order**.");
+//! assert!(body.contains("<h1>Order #42</h1>"));
+//! assert!(body.contains("<strong>order</strong>"));
+//!
+//! let html = render_html(&format!("<html><body><div class=\"panel\">{body}</div></body></html>"));
+//! assert!(html.contains("Order #42"));
+//!
+//! let plain = render_text(&strip_tags("<p>Hello &amp; welcome</p>\n\n\n<p>Done.</p>"));
+//! assert_eq!(plain, "Hello & welcome\n\nDone.");
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -53,6 +67,16 @@ pub fn render_html(component_html: &str) -> String {
 /// Style elements stay in the document, including media queries. External
 /// stylesheets are never fetched. Run [parse_markdown] on each Markdown
 /// component slot before calling this function.
+///
+/// ```
+/// use oxblade_mail::render_html_with_theme;
+///
+/// let html = render_html_with_theme(
+///     "<p class=\"lead\">Shipped</p>",
+///     ".lead { color: #111827; }",
+/// );
+/// assert!(html.contains("color: #111827"));
+/// ```
 pub fn render_html_with_theme(component_html: &str, theme: &str) -> String {
     render_html_bounded(component_html, theme, usize::MAX).unwrap_or_default()
 }
@@ -72,6 +96,16 @@ impl std::error::Error for LimitExceeded {}
 /// Inlines a theme and serializes the finished HTML within the supplied byte ceiling.
 ///
 /// The limit also bounds intermediate styles and the work spent applying selectors.
+///
+/// ```
+/// use oxblade_mail::{LimitExceeded, render_html_bounded};
+///
+/// let ok = render_html_bounded("<p>Hi</p>", "p { color: #000; }", 4096)?;
+/// assert!(ok.contains("color: #000"));
+///
+/// assert_eq!(render_html_bounded("<p>Too long for ceiling</p>", "", 4), Err(LimitExceeded));
+/// # Ok::<(), LimitExceeded>(())
+/// ```
 pub fn render_html_bounded(
     component_html: &str,
     theme: &str,

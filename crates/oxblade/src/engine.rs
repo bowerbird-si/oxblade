@@ -39,6 +39,26 @@ pub use crate::restricted::{
 };
 
 /// Per-render resource limits.
+///
+/// ```
+/// use oxblade::{
+///     engine::{Environment, Limits, Options},
+///     error::{ErrorKind, LimitKind},
+///     loader::MemoryLoader,
+/// };
+/// use serde_json::json;
+///
+/// let views = MemoryLoader::new().view("loop", "@foreach(n in items){{ n }}@endforeach");
+/// let env = Environment::builder(views)
+///     .options(Options::default().with_limits(Limits::default().with_iterations(3)))
+///     .build();
+///
+/// let err = env
+///     .render_json("loop", &json!({ "items": [1, 2, 3, 4] }))
+///     .unwrap_err();
+/// assert_eq!(err.kind, ErrorKind::Limit);
+/// assert_eq!(err.limit_kind(), Some(LimitKind::Iterations));
+/// ```
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -142,6 +162,27 @@ type RequestExtensions = HashMap<TypeId, Rc<dyn Any>>;
 /// root creates a budget with [RenderBudget::from_shared] for use in [RequestContext::budget].
 /// Active view depth and request attachments stay on that local budget. There is
 /// no reset or way to increase a shared allowance.
+///
+/// ```
+/// use oxblade::{
+///     engine::{Environment, Limits, RenderBudget, RequestContext, SharedBudget},
+///     error::{ErrorKind, LimitKind},
+///     loader::MemoryLoader,
+/// };
+///
+/// let shared = SharedBudget::new(Limits::default().with_output(8));
+/// let views = MemoryLoader::new().view("chunk", "12345");
+/// let env = Environment::builder(views).build();
+///
+/// let first = RequestContext::new().with_budget(RenderBudget::from_shared(&shared));
+/// assert_eq!(env.render_layers("chunk", [], &first, None)?, "12345");
+///
+/// let second = RequestContext::new().with_budget(RenderBudget::from_shared(&shared));
+/// let err = env.render_layers("chunk", [], &second, None).unwrap_err();
+/// assert_eq!(err.kind, ErrorKind::Limit);
+/// assert_eq!(err.limit_kind(), Some(LimitKind::Output));
+/// # Ok::<(), oxblade::error::Error>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct SharedBudget(Arc<SharedCounters>, Option<usize>);
 
@@ -1095,6 +1136,27 @@ impl<'a> RequestContext<'a> {
     /// Wrappers that validate or compact borrowed request maps (`session`, `old_input`,
     /// `context`, `errors`, `abilities`, and `user`) can call this to preserve host state
     /// without cloning the caller's original maps first.
+    ///
+    /// ```
+    /// use oxblade::{engine::RequestContext, value::{Value, ValueMap}};
+    ///
+    /// #[derive(Debug, PartialEq, Eq)]
+    /// struct TenantId(u64);
+    ///
+    /// let mut session = ValueMap::new();
+    /// session.insert("k".into(), Value::Int(1));
+    /// let original = RequestContext::new()
+    ///     .with_environment("staging")
+    ///     .with_locale("nl_BE")
+    ///     .with_session(session)
+    ///     .with_context_attachment(TenantId(7));
+    ///
+    /// let host_only = original.clone_host_state();
+    /// assert_eq!(host_only.environment, "staging");
+    /// assert_eq!(host_only.locale.as_deref(), Some("nl_BE"));
+    /// assert_eq!(host_only.context_attachment::<TenantId>(), Some(&TenantId(7)));
+    /// assert!(host_only.session.is_empty());
+    /// ```
     pub fn clone_host_state<'b>(&self) -> RequestContext<'b> {
         RequestContext {
             budget: self.budget.clone(),

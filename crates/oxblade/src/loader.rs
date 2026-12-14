@@ -661,11 +661,18 @@ pub fn component_views(name: &str) -> Vec<String> {
 /// A loader that keeps its views in memory: for tests, examples and templates compiled into the binary.
 ///
 /// ```
-/// use oxblade::loader::{Loader, MemoryLoader};
+/// use oxblade::{engine::Environment, loader::{Loader, MemoryLoader}};
+/// use serde_json::json;
 ///
-/// let views = MemoryLoader::new().view("welcome", "Hello, {{ name }}!");
+/// let views = MemoryLoader::new()
+///     .view("welcome", "Hello, {{ name }}!")
+///     .view("mail::banner", "<b>Notice</b>");
 /// assert_eq!(&*views.load("welcome").unwrap().text, "Hello, {{ name }}!");
 /// assert!(views.load("missing").is_err());
+///
+/// let env = Environment::builder(views).build();
+/// assert_eq!(env.render_json("mail::banner", &json!({}))?, "<b>Notice</b>");
+/// # Ok::<(), oxblade::error::Error>(())
 /// ```
 #[derive(Clone, Debug, Default)]
 pub struct MemoryLoader {
@@ -716,7 +723,19 @@ impl Loader for MemoryLoader {
     }
 }
 
-/// A filesystem loader for .blade.html views and package overrides.
+/// A filesystem loader for `.blade.html` views and package overrides.
+///
+/// ```
+/// use oxblade::{engine::Environment, loader::FilesystemLoader};
+/// use serde_json::json;
+///
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("hello.blade.html"), "Hi, {{ name }}!")?;
+///
+/// let env = Environment::builder(FilesystemLoader::new(dir.path())).build();
+/// assert_eq!(env.render_json("hello", &json!({ "name": "Ada" }))?, "Hi, Ada!");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct FilesystemLoader {
     roots: Vec<PathBuf>,
