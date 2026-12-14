@@ -1195,9 +1195,12 @@ impl Run<'_, '_> {
         for name in candidates {
             if let Some(definition) = resolver
                 .include(name)
-                .map(|template| ComponentDefinition {
-                    template: Some(template),
-                    ..Default::default()
+                .map(|template| {
+                    self.record_file_name(template.span.file.0, name);
+                    ComponentDefinition {
+                        template: Some(template),
+                        ..Default::default()
+                    }
                 })
                 .or_else(|| {
                     resolver

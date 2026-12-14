@@ -207,6 +207,7 @@ pub(super) fn run_template_checks(
 struct NoCloser {
     blade_comment: usize,
     html_comment: usize,
+    triple_echo: usize,
     echo: usize,
     raw_echo: usize,
     raw_php: usize,
@@ -222,6 +223,7 @@ impl NoCloser {
         Self {
             blade_comment: usize::MAX,
             html_comment: usize::MAX,
+            triple_echo: usize::MAX,
             echo: usize::MAX,
             raw_echo: usize::MAX,
             raw_php: usize::MAX,
@@ -276,14 +278,79 @@ fn match_directive_keyword(bytes: &[u8], pos: usize, keyword: &[u8]) -> Option<u
     if preceded_by_word_or_at(bytes, pos) {
         return None;
     }
-    if !bytes.get(pos..)?.starts_with(keyword) {
+    let after = pos.checked_add(keyword.len())?;
+    if !bytes.get(pos..after)?.eq_ignore_ascii_case(keyword) {
         return None;
     }
-    let after = pos + keyword.len();
-    if bytes.get(after).copied().is_some_and(is_word_byte) {
+    if bytes
+        .get(after)
+        .copied()
+        .is_some_and(|b| is_word_byte(b) || b == b':')
+    {
         return None;
     }
     Some(after)
+}
+
+/// Checks if `bytes[pos..]` starts with an inline Blade echo (`{{{`, `{{`, `{!!`) or raw PHP
+/// tag (`<?=`, `<?php`), returning `Some(Some(end))` when closed or `Some(None)` when
+/// unterminated.
+fn try_skip_interpolation(
+    bytes: &[u8],
+    pos: usize,
+    no_closer: &mut NoCloser,
+) -> Option<Option<usize>> {
+    let rest = bytes.get(pos..)?;
+    if rest.starts_with(b"{{--") {
+        return None;
+    }
+    if rest.starts_with(b"{{{") {
+        return Some(find_delimited_close(
+            bytes,
+            pos,
+            3,
+            b"}}}",
+            &mut no_closer.triple_echo,
+        ));
+    }
+    if rest.starts_with(b"{{") {
+        return Some(find_delimited_close(
+            bytes,
+            pos,
+            2,
+            b"}}",
+            &mut no_closer.echo,
+        ));
+    }
+    if rest.starts_with(b"{!!") {
+        return Some(find_delimited_close(
+            bytes,
+            pos,
+            3,
+            b"!!}",
+            &mut no_closer.raw_echo,
+        ));
+    }
+    if let Some(open_len) = raw_php_open_len(bytes, pos) {
+        return Some(find_delimited_close(
+            bytes,
+            pos,
+            open_len,
+            b"?>",
+            &mut no_closer.raw_php,
+        ));
+    }
+    None
+}
+
+fn starts_with_interpolation(bytes: &[u8], pos: usize) -> bool {
+    let Some(rest) = bytes.get(pos..) else {
+        return false;
+    };
+    !rest.starts_with(b"{{--")
+        && (rest.starts_with(b"{{")
+            || rest.starts_with(b"{!!")
+            || raw_php_open_len(bytes, pos).is_some())
 }
 
 fn find_literal_close(
@@ -344,24 +411,76 @@ fn find_delimited_close(
     None
 }
 
+/// Finds a closing Blade directive keyword (such as `@endverbatim` or `@endphp`), matched
+/// case-insensitively with word/`:` boundary checks.
 fn find_directive_closer(
-    source: &str,
+    bytes: &[u8],
     from: usize,
-    keyword: &str,
+    keyword: &[u8],
     no_closer: &mut usize,
 ) -> Option<usize> {
     if from >= *no_closer {
         return None;
     }
-    let bytes = source.as_bytes();
-    let keyword_bytes = keyword.as_bytes();
-    let mut search = from;
-    while let Some(rel) = source[search..].find(keyword) {
-        let at = search + rel;
-        if let Some(end) = match_directive_keyword(bytes, at, keyword_bytes) {
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == b'@'
+            && let Some(end) = match_directive_keyword(bytes, i, keyword)
+        {
             return Some(end);
         }
-        search = at + keyword.len();
+        i += 1;
+    }
+    *no_closer = (*no_closer).min(from);
+    None
+}
+
+/// Finds `@endcode` while skipping quoted strings and `//` or `/* ... */` comments, matching
+/// oxblade's `@code` block lexer.
+fn find_code_closer(bytes: &[u8], from: usize, no_closer: &mut usize) -> Option<usize> {
+    if from >= *no_closer {
+        return None;
+    }
+    let mut i = from;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte == b'@'
+            && let Some(end) = match_directive_keyword(bytes, i, b"@endcode")
+        {
+            return Some(end);
+        }
+        if matches!(byte, b'\'' | b'"') {
+            let quote = byte;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i..].starts_with(b"//") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            i += 2;
+            while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        i += 1;
     }
     *no_closer = (*no_closer).min(from);
     None
@@ -521,43 +640,9 @@ fn scan_attribute_value<'a>(
                     }
                 }
             }
-            if bytes[i..].starts_with(b"{{") {
+            if let Some(maybe_end) = try_skip_interpolation(bytes, i, no_closer) {
                 dynamic = true;
-                match find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo) {
-                    Some(end) => {
-                        i = end;
-                        continue;
-                    }
-                    None => {
-                        return (
-                            source.len(),
-                            HtmlAttributeValue::Dynamic {
-                                span: span_of(file, content_start, source.len()),
-                            },
-                        );
-                    }
-                }
-            }
-            if bytes[i..].starts_with(b"{!!") {
-                dynamic = true;
-                match find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo) {
-                    Some(end) => {
-                        i = end;
-                        continue;
-                    }
-                    None => {
-                        return (
-                            source.len(),
-                            HtmlAttributeValue::Dynamic {
-                                span: span_of(file, content_start, source.len()),
-                            },
-                        );
-                    }
-                }
-            }
-            if let Some(open_len) = raw_php_open_len(bytes, i) {
-                dynamic = true;
-                match find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php) {
+                match maybe_end {
                     Some(end) => {
                         i = end;
                         continue;
@@ -616,43 +701,9 @@ fn scan_attribute_value<'a>(
                 }
             }
         }
-        if bytes[i..].starts_with(b"{{") {
+        if let Some(maybe_end) = try_skip_interpolation(bytes, i, no_closer) {
             dynamic = true;
-            match find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo) {
-                Some(end) => {
-                    i = end;
-                    continue;
-                }
-                None => {
-                    return (
-                        source.len(),
-                        HtmlAttributeValue::Dynamic {
-                            span: span_of(file, content_start, source.len()),
-                        },
-                    );
-                }
-            }
-        }
-        if bytes[i..].starts_with(b"{!!") {
-            dynamic = true;
-            match find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo) {
-                Some(end) => {
-                    i = end;
-                    continue;
-                }
-                None => {
-                    return (
-                        source.len(),
-                        HtmlAttributeValue::Dynamic {
-                            span: span_of(file, content_start, source.len()),
-                        },
-                    );
-                }
-            }
-        }
-        if let Some(open_len) = raw_php_open_len(bytes, i) {
-            dynamic = true;
-            match find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php) {
+            match maybe_end {
                 Some(end) => {
                     i = end;
                     continue;
@@ -755,15 +806,10 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                 .unwrap_or(bytes.len());
             continue;
         }
-        // Skip Blade echoes `{{ ... }}` and `{!! ... !!}`.
-        if bytes[i..].starts_with(b"{{") {
-            i = find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo)
-                .unwrap_or(bytes.len());
-            continue;
-        }
-        if bytes[i..].starts_with(b"{!!") {
-            i = find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo)
-                .unwrap_or(bytes.len());
+        // Skip Blade echoes (`{{{ ... }}}`, `{{ ... }}`, `{!! ... !!}`) and raw PHP tags
+        // (`<?php ... ?>`, `<?= ... ?>`).
+        if let Some(maybe_end) = try_skip_interpolation(bytes, i, &mut no_closer) {
+            i = maybe_end.unwrap_or(bytes.len());
             continue;
         }
         // Skip HTML comments `<!-- ... -->`.
@@ -772,20 +818,14 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                 .unwrap_or(bytes.len());
             continue;
         }
-        // Skip raw PHP tags `<?php ... ?>` and `<?= ... ?>`.
-        if let Some(open_len) = raw_php_open_len(bytes, i) {
-            i = find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php)
-                .unwrap_or(bytes.len());
-            continue;
-        }
         // Skip `@verbatim ... @endverbatim`, `@php ... @endphp` / `@php(...)`, and
         // `@code ... @endcode` / `@code(...)`.
         if bytes[i] == b'@' {
             if let Some(after) = match_directive_keyword(bytes, i, b"@verbatim") {
                 i = find_directive_closer(
-                    source,
+                    bytes,
                     after,
-                    "@endverbatim",
+                    b"@endverbatim",
                     &mut no_closer.endverbatim,
                 )
                 .unwrap_or(bytes.len());
@@ -796,7 +836,7 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                 if bytes.get(look) == Some(&b'(') {
                     i = find_balanced_parens(bytes, look).unwrap_or(bytes.len());
                 } else {
-                    i = find_directive_closer(source, after, "@endphp", &mut no_closer.endphp)
+                    i = find_directive_closer(bytes, after, b"@endphp", &mut no_closer.endphp)
                         .unwrap_or(bytes.len());
                 }
                 continue;
@@ -806,7 +846,7 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                 if bytes.get(look) == Some(&b'(') {
                     i = find_balanced_parens(bytes, look).unwrap_or(bytes.len());
                 } else {
-                    i = find_directive_closer(source, after, "@endcode", &mut no_closer.endcode)
+                    i = find_code_closer(bytes, after, &mut no_closer.endcode)
                         .unwrap_or(bytes.len());
                 }
                 continue;
@@ -851,23 +891,6 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                     i += 1;
                     continue;
                 }
-                // Standalone spread echo inside a tag, e.g. `<div {{ attributes }}>`.
-                if bytes[i..].starts_with(b"{{") {
-                    i = find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo)
-                        .unwrap_or(bytes.len());
-                    continue;
-                }
-                if bytes[i..].starts_with(b"{!!") {
-                    i = find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo)
-                        .unwrap_or(bytes.len());
-                    continue;
-                }
-                // Standalone raw PHP tag inside an opening tag, e.g. `<button <?php echo 'disabled'; ?> wire:click="save">`.
-                if let Some(open_len) = raw_php_open_len(bytes, i) {
-                    i = find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php)
-                        .unwrap_or(bytes.len());
-                    continue;
-                }
                 // Blade directive inside a tag (`@if(...)`, `@class(...)`, `@endif`),
                 // while leaving Alpine `@click="..."` as an HTML attribute.
                 if byte == b'@'
@@ -876,8 +899,12 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                     i = next;
                     continue;
                 }
-                // Stray delimiter inside malformed tag: advance safely.
-                if matches!(byte, b'=' | b'"' | b'\'' | b'<' | b'{') {
+                // Stray delimiter inside malformed tag: advance safely unless it opens an
+                // inline echo or raw PHP tag (`{{`, `{{{`, `{!!`, `<?=`, `<?php`), which is
+                // handled as a spread or leading dynamic attribute name below.
+                if !starts_with_interpolation(bytes, i)
+                    && matches!(byte, b'=' | b'"' | b'\'' | b'<' | b'{')
+                {
                     i += 1;
                     continue;
                 }
@@ -890,28 +917,21 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                 }
                 let name_end = i;
 
-                // If the name runs directly into a Blade echo/comment or PHP tag
-                // (e.g. `data-{{ k }}="v"` or `data-<?= $k ?>="v"`), consume the rest of the
-                // dynamic name and any `=value` without emitting it.
-                while i < bytes.len()
-                    && (bytes[i..].starts_with(b"{{--")
-                        || bytes[i..].starts_with(b"{{")
-                        || bytes[i..].starts_with(b"{!!")
-                        || raw_php_open_len(bytes, i).is_some())
-                {
-                    dynamic_name = true;
+                // Consume any leading or embedded Blade echo/comment or raw PHP tag in the
+                // attribute name (e.g. `{{ attributes }}`, `{{ $attr }}="a > b"`,
+                // `{{ $prefix }}wire:click="x"`, `data-{{ k }}="v"`, `<?= $k ?>="v"`),
+                // along with its contiguous suffix and any `=value`, without emitting it.
+                while i < bytes.len() {
                     if bytes[i..].starts_with(b"{{--") {
+                        dynamic_name = true;
                         i = find_literal_close(source, i + 4, "--}}", &mut no_closer.blade_comment)
                             .unwrap_or(bytes.len());
-                    } else if bytes[i..].starts_with(b"{{") {
-                        i = find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo)
-                            .unwrap_or(bytes.len());
-                    } else if bytes[i..].starts_with(b"{!!") {
-                        i = find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo)
-                            .unwrap_or(bytes.len());
-                    } else if let Some(open_len) = raw_php_open_len(bytes, i) {
-                        i = find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php)
-                            .unwrap_or(bytes.len());
+                    } else if let Some(maybe_end) = try_skip_interpolation(bytes, i, &mut no_closer)
+                    {
+                        dynamic_name = true;
+                        i = maybe_end.unwrap_or(bytes.len());
+                    } else {
+                        break;
                     }
                     while i < bytes.len() && !is_attr_name_boundary(bytes[i]) {
                         i += 1;
@@ -1195,7 +1215,9 @@ mod tests {
     fn handles_quotes_inside_echo_values_and_skips_dynamic_attribute_names() {
         let source = concat!(
             r#"<button wire:click="{{ ok ? "a" : "b" }}" data-{{ key }}="val" "#,
-            r#"{{ attributes }} wire:model="title" />"#,
+            r#"{{ attr }}="a > b" <?= php_attr ?>="c > d" "#,
+            r#"{{ prefix }}wire:click="bogus" <?= php_prefix ?>wire:click="bogus" "#,
+            r#"{{{ legacy_attrs }}} {{ attributes }} wire:model="title" />"#,
         );
         let attrs = scan(source);
         assert_eq!(attrs.len(), 2);
@@ -1208,6 +1230,26 @@ mod tests {
         assert!(matches!(
             attrs[1].value,
             Some(HtmlAttributeValue::Literal { raw: "title", .. })
+        ));
+    }
+
+    #[test]
+    fn handles_case_insensitive_directives_and_code_strings() {
+        let source = concat!(
+            "@VERBATIM <button wire:click=\"nope\"> @ENDVERBATIM\n",
+            "@CODE\n",
+            "let marker = \"@endcode <button wire:click='nope'>\";\n",
+            "// @endcode <button wire:click='nope'>\n",
+            "/* @endcode <button wire:click='nope'> */\n",
+            "@ENDCODE\n",
+            "@php:custom <button wire:click=\"real\" />\n",
+        );
+        let attrs = scan(source);
+        assert_eq!(attrs.len(), 1);
+        assert_eq!(attrs[0].name, "wire:click");
+        assert!(matches!(
+            attrs[0].value,
+            Some(HtmlAttributeValue::Literal { raw: "real", .. })
         ));
     }
 
