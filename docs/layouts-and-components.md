@@ -54,7 +54,7 @@ Stacks let child views, partials and components contribute `<meta>`, `<link>` or
 @endPushOnce
 ```
 
-- `@push(name)` appends to a stack; `@prepend(name)` inserts at the front. Both also have inline `(name, content)` forms.
+- `@push(name) … @endpush` appends to a stack; `@prepend(name) … @endprepend` inserts at the front. Both also have inline `(name, content)` forms.
 - `@pushIf(cond, name) … @elsePushIf(cond2, name) … @elsePush(name) … @endpushIf` pushes conditionally.
 - `@once[(key)] … @endonce`, `@pushOnce(name[, key]) … @endPushOnce`, and `@prependOnce(name[, key]) … @endPrependOnce` run once per render. Omit `key` for source-site deduplication, or pass an explicit key when several call sites share one asset.
 - `@hasStack('scripts') … @endif` checks whether anything has been pushed to that stack before `@stack('scripts')` runs. Because `@extends` evaluates child sections before rendering the layout, pushes inside sections appear in `<head>@stack('head')</head>`.
