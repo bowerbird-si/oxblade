@@ -47,6 +47,14 @@ jobs:
         run: cargo run --locked -p oxblade-conformance --features render -- --check
       - name: Check Markdown dependency isolation
         run: scripts/check-markdown-dependencies
+      - name: Check single laravel-rust-core copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          cores=$(cargo tree --locked -p oxblade-laravel -e normal --prefix none | awk '/^laravel-rust-core / {sub(/ \(\*\)$/, ""); print}' | sort -u)
+          echo "$cores"
+          test -n "$cores"
+          test "$(printf '%s\n' "$cores" | wc -l)" -eq 1
       - name: Check checker and renderer agreement without Markdown
         run: cargo test --locked -p oxblade --no-default-features --features check,format --test wp44_checker markdown_signatures_match_the_render_feature
       - name: Check minimal engine without default features
