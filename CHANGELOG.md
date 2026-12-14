@@ -6,6 +6,21 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-14
+
+### Documentation
+
+- Expand crate rustdoc and `docs/` coverage across `oxblade`, `oxblade-laravel`, and `oxblade-mail`:
+  - Add 33 runnable doc-tests (60 total across the workspace) covering core rendering,
+    `AttributeBag`, encoders, resource limits and `SharedBudget`, `RestrictedPolicy::v1`,
+    `TemplateData`, template closures, `Checker` and `TemplateCheck`, formatting helpers,
+    `PrecompilerContext`, `AttributeBagMethod`, `ForwardedKeys`, `RequestContext::clone_host_state`,
+    `oxblade-mail`, and `oxblade-laravel` hooks (#197).
+  - Document all 124 built-in directives in `docs/` (adding legacy `@component`/`@componentFirst`/
+    `@slot`…`@endslot`, `@elseauth`/`@elseguest`/`@elsecanany`/`@elsecannot`, block
+    `@lang … @endlang`, `@vite`, `@viteReactRefresh`, and `@fonts`) plus `0.5.0`–`0.6.5` APIs and
+    three new tested cookbook recipes (#197).
+
 ## [0.6.5] - 2026-12-14
 
 ### Added
