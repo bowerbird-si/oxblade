@@ -40,6 +40,7 @@ pub fn check(app: &Application) -> BladeCheck<'_> {
         aliases: None,
         engine: None,
         namespaces: BTreeMap::new(),
+        template_checks: Vec::new(),
     }
 }
 
@@ -49,6 +50,7 @@ pub struct BladeCheck<'a> {
     aliases: Option<&'a RouteAliases>,
     engine: Option<&'a BladeEngine>,
     namespaces: BTreeMap<String, PathBuf>,
+    template_checks: Vec<oxblade::check::TemplateCheck>,
 }
 
 impl<'a> BladeCheck<'a> {
@@ -71,6 +73,15 @@ impl<'a> BladeCheck<'a> {
     /// Laravel 0.3 does not expose namespace enumeration to the application or its finder.
     pub fn namespace(mut self, name: impl Into<String>, directory: impl Into<PathBuf>) -> Self {
         self.namespaces.insert(name.into(), directory.into());
+        self
+    }
+
+    /// Registers an additional static template check callback for this check run.
+    pub fn template_check(
+        mut self,
+        check: impl Fn(&mut oxblade::check::TemplateCheckContext<'_, '_>) + Send + Sync + 'static,
+    ) -> Self {
+        self.template_checks.push(Arc::new(check));
         self
     }
 
@@ -188,6 +199,9 @@ impl<'a> BladeCheck<'a> {
             Signature::new(vec![TypeDesc::String], TypeDesc::Bool),
         );
         env.configure_checker(&mut checker);
+        for check in self.template_checks {
+            checker.add_template_check(check);
+        }
         if let Some(aliases) = aliases {
             for (&alias, &(handler, keys)) in &aliases.metadata {
                 if let Some(route) = self

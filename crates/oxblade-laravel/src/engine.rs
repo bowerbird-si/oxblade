@@ -347,6 +347,18 @@ impl BladeEngine {
         self.extend(move |builder| builder.methods(registrations.iter().copied()))
     }
 
+    /// Registers a static template check callback invoked during `blade:check`.
+    ///
+    /// Callbacks run once per checked template after the built-in checks. Packages can also
+    /// register checks on [`BladeExtensions`] via [`crate::register_blade_extensions`].
+    pub fn template_check(
+        self,
+        check: impl Fn(&mut oxblade::check::TemplateCheckContext<'_, '_>) + Send + Sync + 'static,
+    ) -> Self {
+        let check: oxblade::check::TemplateCheck = Arc::new(check);
+        self.extend(move |builder| builder.add_template_check(Arc::clone(&check)))
+    }
+
     pub(crate) fn boot_packages(&self, config: &Config) -> laravel::Result<()> {
         if let Some(extensions) =
             crate::packages::build(config).map_err(|error| crate::fail(message(&error)))?

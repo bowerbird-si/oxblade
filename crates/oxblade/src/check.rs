@@ -3,12 +3,16 @@
 mod components;
 mod diagnostics;
 mod expressions;
+mod hooks;
 mod registrations;
 mod signatures;
 mod templates;
 mod types;
 
 pub use components::ClassComponentCheck;
+pub use hooks::{
+    DiagnosticHandle, HtmlAttribute, HtmlAttributeValue, TemplateCheck, TemplateCheckContext,
+};
 
 /// Support for component metadata emitted by the proc macro.
 #[doc(hidden)]
@@ -290,6 +294,7 @@ pub struct Checker<'a> {
     /// Constants imported from application code, indexed by template path.
     pub constants: Scope,
     pub(crate) exact_arity_methods: BTreeSet<(String, String)>,
+    pub(crate) template_checks: Vec<TemplateCheck>,
 }
 
 impl<'a> Checker<'a> {
@@ -313,7 +318,13 @@ impl<'a> Checker<'a> {
             constants: Scope::new(),
             warn_unused_fields: true,
             exact_arity_methods: BTreeSet::new(),
+            template_checks: Vec::new(),
         }
+    }
+
+    /// Registers a static template check callback to run once per checked template.
+    pub fn add_template_check(&mut self, check: TemplateCheck) {
+        self.template_checks.push(check);
     }
 
     /// Checks one root and its reachable templates.
@@ -376,6 +387,13 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        let untyped: Vec<(&'b str, &'b Template)> = untyped.into_iter().collect();
+        let mut file_names = BTreeMap::new();
+        for &(name, template) in &untyped {
+            file_names
+                .entry(template.span.file.0)
+                .or_insert_with(|| hooks::normalize_view_name(name));
+        }
         for name in classes {
             run.class_root(name);
         }
@@ -390,6 +408,13 @@ impl<'a> Checker<'a> {
             run.template(template, &mut env);
             run.frames.pop();
         }
+        hooks::run_template_checks(
+            &self.template_checks,
+            self.sources,
+            &run.visited,
+            &file_names,
+            &mut run.report,
+        );
         run.report.templates = run.visited.len();
         run.report
     }

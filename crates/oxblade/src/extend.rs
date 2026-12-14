@@ -108,6 +108,8 @@ pub(crate) struct Extensions {
     pub(crate) component_prefixes: IndexMap<String, RegisteredPrefixComponent>,
     #[cfg(feature = "check")]
     pub(crate) attribute_bag_methods: Arc<HashMap<String, AttributeBagMethod>>,
+    #[cfg(feature = "check")]
+    pub(crate) template_checks: Vec<crate::check::TemplateCheck>,
 }
 
 pub(crate) type FunctionDirective = Arc<

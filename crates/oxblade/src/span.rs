@@ -210,6 +210,11 @@ impl SourceMap {
         Some(&self.files.get(id.0 as usize)?.text)
     }
 
+    #[cfg(feature = "check")]
+    pub(crate) fn name(&self, id: FileId) -> Option<&str> {
+        Some(&self.files.get(id.0 as usize)?.name)
+    }
+
     /// Looks up the start of a span.
     pub fn location(&self, span: Span) -> Option<Location<'_>> {
         let file = self.files.get(span.file.0 as usize)?;

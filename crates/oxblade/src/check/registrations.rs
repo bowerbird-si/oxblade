@@ -7,9 +7,32 @@ use crate::{
     shape::TypeDesc,
 };
 
-use super::{Checker, Signature};
+use super::{Checker, Signature, TemplateCheck, TemplateCheckContext};
 
 impl<L: Loader> EnvironmentBuilder<L> {
+    /// Registers a static template check callback invoked by [`Checker`] and `blade:check`.
+    ///
+    /// Callbacks run in registration order once per checked template, after the built-in
+    /// expression and directive checks. Packages using `oxblade-laravel` can register checks
+    /// through `BladeExtensions` (`register_blade_extensions` / `try_register_blade_extensions`).
+    pub fn template_check(
+        mut self,
+        check: impl Fn(&mut TemplateCheckContext<'_, '_>) + Send + Sync + 'static,
+    ) -> Self {
+        std::sync::Arc::make_mut(&mut self.0.extensions)
+            .template_checks
+            .push(std::sync::Arc::new(check));
+        self
+    }
+
+    /// Registers a shared static template check callback invoked by [`Checker`] and `blade:check`.
+    pub fn add_template_check(mut self, check: TemplateCheck) -> Self {
+        std::sync::Arc::make_mut(&mut self.0.extensions)
+            .template_checks
+            .push(check);
+        self
+    }
+
     /// Registers a helper and the argument and return types used by the static checker.
     pub fn helper_with_signature(
         self,
@@ -166,6 +189,9 @@ impl<L: Loader> Environment<L> {
                         )
                     }),
             );
+        checker
+            .template_checks
+            .extend(self.extensions.template_checks.iter().cloned());
         if !self.methods.is_empty() {
             let mut types = crate::shape::TypeRegistry::default();
             for registration in self.methods.iter() {
