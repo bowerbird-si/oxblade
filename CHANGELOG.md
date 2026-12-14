@@ -6,6 +6,16 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-14
+
+### Added
+
+- Add `oxblade::engine::RequestContext::clone_host_state<'b>(&self) -> RequestContext<'b>` to
+  clone host-configured state (`budget`, `environment`, `locale`, and private context attachments)
+  into a fresh `RequestContext` with empty `session`, `old_input`, `context`, `errors`,
+  `abilities`, and `user` fields so downstream wrappers can populate compacted or validated maps
+  without first cloning the caller's original maps (#194, #195).
+
 ## [0.6.4] - 2026-12-14
 
 ### Added
