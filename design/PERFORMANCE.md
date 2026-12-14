@@ -383,12 +383,11 @@ documentation-only) using `benches/comparison` (`engines`, `--warm-up-time 0.5 -
 | 1,000 components / macros | 965.984 | 96.374 | 10.0× | 870.045 | 1,605.520 | 137.427 | 56.233 | — |
 | Rust struct to HTML, 1,000 rows | 540.493 (246.320 native) | 106.283 | 5.1× | 465.645 | 771.751 | 101.442 | 68.510 | 26.639 |
 
-Across the `0.5.0`–`0.6.6` hardening changes (spread-key provenance, `u64` integer formatting,
-pre-allocation encoding limits, `MessageBag::has()` metering, and nested-render stack-frame
-splitting), warm medians stay within normal shared-host variance of the `0.5.0` baseline:
-zero-copy `oxblade_native` (`246.3 µs`) remains 2.19× faster than the JSON path (`540.5 µs`) and
-1.89× faster than MiniJinja (`465.6 µs`), and `oxblade_compiled` (`oxblade::aot`) delivers
-3.5×–17.9× speedups over runtime rendering while preserving active `AotBudget` limits.
+In this single shared-host run (`load average 17.38, 19.98, 14.97`), runtime medians are 4%–9%
+higher than the 2026-12-08 `0.5.0` snapshot while zero-copy `oxblade_native` (`246.3 µs`) stays
+2.19× faster than the JSON path (`540.5 µs`) and 1.89× faster than MiniJinja (`465.6 µs`), and
+`oxblade_compiled` (`oxblade::aot`) delivers 3.5×–17.9× speedups over runtime rendering while
+preserving active `AotBudget` limits.
 
 ### Reproduce multi-engine comparison
 

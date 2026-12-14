@@ -153,11 +153,12 @@ of 32,768. Exceeding either cap returns `ErrorKind::Limit`.
 Pre-allocation output checks also gate encoding helpers (`str::to_base64`, `.to_base64()`,
 `php::base64_encode`, `php::bin2hex`), returning `LimitKind::Output` before allocating when the
 encoded byte count exceeds `Limits::output` or overflows `usize` (`crates/oxblade/tests/wpfmt_bridge.rs`).
-On `PhpCollection` handles, `offset_unset` charges the O(N) `IndexMap::shift_remove` tail shift against
+On `PhpCollection` handles, `offset_unset` charges the O(N) `IndexMap::shift_remove_index` tail shift against
 the render work budget before mutating, and `nested_collection_depth` / `pipe_through` unwrap
 transparent `Object::underlying()` wrappers (`crates/oxblade/tests/wp122_collection_handles.rs`).
 `MessageBag::has()` and `@error` use linear-time `*` wildcard matching (no backtracking regex) and
-meter native sequence/object entry lookups against the work budget (`crates/oxblade/tests/wp63_compat.rs`).
+meter exact-key lookups, wildcard scans, and native key-list entries against the work budget
+(`crates/oxblade/tests/wp63_compat.rs`).
 
 Non-recursive render phases in `oxblade` and `oxblade-laravel` are split into `#[inline(never)]`
 helpers with boxed per-render structs so recursive directives invoking `render_view_with_request` hit
@@ -173,7 +174,7 @@ deletion-sparse or over-reserved `IndexMap` backing tables (`crates/oxblade/test
   through `TemplateCheckContext` without accessing internal `oxblade::ast` types.
   `TemplateCheckContext::html_attributes()` scans raw UTF-8 bytes in linear time (using `NoCloser`
   memoization against quadratic unterminated-construct blowup), skips Blade comments, `@verbatim`,
-  `@php`, `@code`, `<script>`, `<style>`, and raw PHP tags, and classifies interpolated values as
+  `@php`, `@code`, `<script>` and `<style>` bodies, and raw PHP tags, and classifies interpolated values as
   `HtmlAttributeValue::Dynamic`. `Report::add` includes `DiagnosticKind` in deduplication so a warning
   cannot mask an error at the same code and span (`crates/oxblade-laravel/tests/wp67_template_checks.rs`).
 - **Single `laravel-rust-core` resolution.** CI verifies that `oxblade-laravel`'s normal dependency
