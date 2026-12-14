@@ -77,11 +77,9 @@ impl Report {
         span: Span,
         message: String,
     ) -> usize {
-        if let Some(index) = self
-            .diagnostics
-            .iter()
-            .position(|d| d.code == code && d.span == span && d.message == message)
-        {
+        if let Some(index) = self.diagnostics.iter().position(|d| {
+            d.kind == kind && d.code == code && d.span == span && d.message == message
+        }) {
             return index;
         }
         let name = sources.location(span).map_or("<unknown>", |loc| loc.name);

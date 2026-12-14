@@ -11,14 +11,14 @@ pub type TemplateCheck = Arc<dyn Fn(&mut TemplateCheckContext<'_, '_>) + Send + 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum HtmlAttributeValue<'a> {
-    /// A literal attribute value containing no Blade echo, comment, or directive syntax.
+    /// A literal attribute value containing no Blade echo, comment, directive, or PHP tag syntax.
     Literal {
         /// Raw unquoted source slice of the attribute value.
         raw: &'a str,
         /// Byte range of `raw` in the checked template source.
         span: Span,
     },
-    /// An attribute value containing Blade interpolation, comments, or directives.
+    /// An attribute value containing Blade interpolation, comments, directives, or PHP tags.
     Dynamic {
         /// Byte range of the unquoted value in the checked template source.
         span: Span,
@@ -56,9 +56,9 @@ impl DiagnosticHandle<'_> {
         self
     }
 
-    /// Attaches a suggested source replacement to this diagnostic.
+    /// Attaches a suggested source replacement to this diagnostic if one is not already set.
     pub fn fix(self, fix: Fix) -> Self {
-        self.0.fix = Some(fix);
+        self.0.fix.get_or_insert(fix);
         self
     }
 }
@@ -98,8 +98,9 @@ impl<'a> TemplateCheckContext<'a, '_> {
     /// Lazily scanned statically named HTML and component-tag attributes in source order.
     ///
     /// Skips Blade comments (`{{-- ... --}}`), HTML comments (`<!-- ... -->`), `@verbatim`,
-    /// `@php ... @endphp`, `<?php ... ?>`, and `<script>` / `<style>` raw bodies.
-    pub fn html_attributes(&self) -> &[HtmlAttribute<'a>] {
+    /// `@php ... @endphp`, `@code ... @endcode`, `<?php ... ?>`, and `<script>` / `<style>`
+    /// raw bodies.
+    pub fn html_attributes(&self) -> &'a [HtmlAttribute<'a>] {
         self.attributes
             .get_or_init(|| scan_html_attributes(self.file, self.source))
             .as_slice()
@@ -155,12 +156,12 @@ pub(super) fn normalize_view_name(name: &str) -> String {
         let normalized = view
             .strip_suffix(".blade.html")
             .unwrap_or(view)
-            .replace('/', ".");
+            .replace(['/', '\\'], ".");
         format!("{namespace}::{normalized}")
     } else {
         name.strip_suffix(".blade.html")
             .unwrap_or(name)
-            .replace('/', ".")
+            .replace(['/', '\\'], ".")
     }
 }
 
@@ -203,7 +204,6 @@ pub(super) fn run_template_checks(
     }
 }
 
-#[derive(Default)]
 struct NoCloser {
     blade_comment: usize,
     html_comment: usize,
@@ -212,6 +212,7 @@ struct NoCloser {
     raw_php: usize,
     endverbatim: usize,
     endphp: usize,
+    endcode: usize,
     end_script: usize,
     end_style: usize,
 }
@@ -226,6 +227,7 @@ impl NoCloser {
             raw_php: usize::MAX,
             endverbatim: usize::MAX,
             endphp: usize::MAX,
+            endcode: usize::MAX,
             end_script: usize::MAX,
             end_style: usize::MAX,
         }
@@ -254,13 +256,27 @@ fn preceded_by_word_or_at(bytes: &[u8], pos: usize) -> bool {
     pos > 0 && (is_word_byte(bytes[pos - 1]) || bytes[pos - 1] == b'@')
 }
 
-fn match_directive_keyword(source: &str, pos: usize, keyword: &str) -> Option<usize> {
-    let bytes = source.as_bytes();
+/// Returns the byte length of a raw PHP opener (`<?=` or case-insensitive `<?php` followed
+/// by ASCII whitespace or EOF, matching oxblade's lexer) at `pos`, if present.
+fn raw_php_open_len(bytes: &[u8], pos: usize) -> Option<usize> {
+    let rest = bytes.get(pos..)?;
+    if rest.starts_with(b"<?=") {
+        return Some(3);
+    }
+    if rest.len() >= 5
+        && rest[..5].eq_ignore_ascii_case(b"<?php")
+        && rest.get(5).is_none_or(u8::is_ascii_whitespace)
+    {
+        return Some(5);
+    }
+    None
+}
+
+fn match_directive_keyword(bytes: &[u8], pos: usize, keyword: &[u8]) -> Option<usize> {
     if preceded_by_word_or_at(bytes, pos) {
         return None;
     }
-    let rest = source.get(pos..)?;
-    if !rest.starts_with(keyword) {
+    if !bytes.get(pos..)?.starts_with(keyword) {
         return None;
     }
     let after = pos + keyword.len();
@@ -287,26 +303,26 @@ fn find_literal_close(
     }
 }
 
-/// Scans past a Blade echo (`{{ ... }}` or `{!! ... !!}`) starting at `start`,
-/// skipping quoted strings inside the echo expression.
-fn find_echo_close(
-    source: &str,
+/// Scans past a Blade echo (`{{ ... }}` or `{!! ... !!}`) or raw PHP tag (`<?php ... ?>`,
+/// `<?= ... ?>`) starting at `start`, skipping quoted strings inside the body.
+fn find_delimited_close(
+    bytes: &[u8],
     start: usize,
     open_len: usize,
-    close: &str,
+    close: &[u8],
     no_closer: &mut usize,
 ) -> Option<usize> {
     let from = start + open_len;
     if from >= *no_closer {
         return None;
     }
-    let bytes = source.as_bytes();
-    let close_bytes = close.as_bytes();
     let mut i = from;
     let mut quote: Option<u8> = None;
     while i < bytes.len() {
         if let Some(q) = quote {
             if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                // Skip past the backslash and the following byte; any trailing UTF-8
+                // continuation bytes (>= 0x80) never match ASCII quotes or delimiters.
                 i += 2;
                 continue;
             }
@@ -316,8 +332,8 @@ fn find_echo_close(
             i += 1;
             continue;
         }
-        if bytes[i..].starts_with(close_bytes) {
-            return Some(i + close_bytes.len());
+        if bytes[i..].starts_with(close) {
+            return Some(i + close.len());
         }
         if matches!(bytes[i], b'"' | b'\'') {
             quote = Some(bytes[i]);
@@ -337,10 +353,12 @@ fn find_directive_closer(
     if from >= *no_closer {
         return None;
     }
+    let bytes = source.as_bytes();
+    let keyword_bytes = keyword.as_bytes();
     let mut search = from;
     while let Some(rel) = source[search..].find(keyword) {
         let at = search + rel;
-        if let Some(end) = match_directive_keyword(source, at, keyword) {
+        if let Some(end) = match_directive_keyword(bytes, at, keyword_bytes) {
             return Some(end);
         }
         search = at + keyword.len();
@@ -349,10 +367,9 @@ fn find_directive_closer(
     None
 }
 
-/// Scans balanced parentheses starting at `open_paren` (`source.as_bytes()[open_paren] == b'('`),
+/// Scans balanced parentheses starting at `open_paren` (`bytes[open_paren] == b'('`),
 /// respecting single- and double-quoted string literals with backslash escapes.
-fn find_balanced_parens(source: &str, open_paren: usize) -> Option<usize> {
-    let bytes = source.as_bytes();
+fn find_balanced_parens(bytes: &[u8], open_paren: usize) -> Option<usize> {
     if bytes.get(open_paren) != Some(&b'(') {
         return None;
     }
@@ -389,19 +406,17 @@ fn find_balanced_parens(source: &str, open_paren: usize) -> Option<usize> {
 }
 
 /// Skips the raw text body of `<script>` or `<style>` until its closing tag (case-insensitive).
-fn find_raw_end_tag(source: &str, from: usize, tag: &str, no_closer: &mut usize) -> usize {
+fn find_raw_end_tag(bytes: &[u8], from: usize, tag: &[u8], no_closer: &mut usize) -> usize {
     if from >= *no_closer {
-        return source.len();
+        return bytes.len();
     }
-    let bytes = source.as_bytes();
-    let tag_bytes = tag.as_bytes();
     let mut i = from;
-    while i + 2 + tag_bytes.len() <= bytes.len() {
+    while i + 2 + tag.len() <= bytes.len() {
         if bytes[i] == b'<'
             && bytes[i + 1] == b'/'
-            && bytes[i + 2..i + 2 + tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
+            && bytes[i + 2..i + 2 + tag.len()].eq_ignore_ascii_case(tag)
         {
-            let after_name = i + 2 + tag_bytes.len();
+            let after_name = i + 2 + tag.len();
             if bytes
                 .get(after_name)
                 .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
@@ -416,7 +431,7 @@ fn find_raw_end_tag(source: &str, from: usize, tag: &str, no_closer: &mut usize)
         i += 1;
     }
     *no_closer = (*no_closer).min(from);
-    source.len()
+    bytes.len()
 }
 
 fn skip_ws_and_blade_comments(source: &str, mut pos: usize, no_closer: &mut NoCloser) -> usize {
@@ -425,7 +440,7 @@ fn skip_ws_and_blade_comments(source: &str, mut pos: usize, no_closer: &mut NoCl
         while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
             pos += 1;
         }
-        if source[pos..].starts_with("{{--") {
+        if bytes[pos..].starts_with(b"{{--") {
             match find_literal_close(source, pos + 4, "--}}", &mut no_closer.blade_comment) {
                 Some(end) => {
                     pos = end;
@@ -436,6 +451,15 @@ fn skip_ws_and_blade_comments(source: &str, mut pos: usize, no_closer: &mut NoCl
         }
         return pos;
     }
+}
+
+/// Skips horizontal ASCII whitespace (`' '` / `'\t'`) only, matching oxblade's lexer rule
+/// for distinguishing inline `@php(...)` / `@code(...)` from multiline block `@php` / `@code`.
+fn skip_horizontal_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+        pos += 1;
+    }
+    pos
 }
 
 /// Checks whether a raw attribute value slice contains a Blade directive or escaped `@@`.
@@ -459,7 +483,7 @@ fn value_contains_blade_directive(raw: &str) -> bool {
     false
 }
 
-/// Scans an optional `=value` tail of an HTML attribute starting at `pos` (after `=`).
+/// Scans an optional `=value` tail of an HTML attribute starting at `eq_end` (after `=`).
 /// Returns `(next_pos, value)`.
 fn scan_attribute_value<'a>(
     file: FileId,
@@ -480,7 +504,7 @@ fn scan_attribute_value<'a>(
         let mut i = content_start;
         let mut dynamic = false;
         while i < bytes.len() {
-            if source[i..].starts_with("{{--") {
+            if bytes[i..].starts_with(b"{{--") {
                 dynamic = true;
                 match find_literal_close(source, i + 4, "--}}", &mut no_closer.blade_comment) {
                     Some(end) => {
@@ -497,9 +521,9 @@ fn scan_attribute_value<'a>(
                     }
                 }
             }
-            if source[i..].starts_with("{{") {
+            if bytes[i..].starts_with(b"{{") {
                 dynamic = true;
-                match find_echo_close(source, i, 2, "}}", &mut no_closer.echo) {
+                match find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo) {
                     Some(end) => {
                         i = end;
                         continue;
@@ -514,9 +538,26 @@ fn scan_attribute_value<'a>(
                     }
                 }
             }
-            if source[i..].starts_with("{!!") {
+            if bytes[i..].starts_with(b"{!!") {
                 dynamic = true;
-                match find_echo_close(source, i, 3, "!!}", &mut no_closer.raw_echo) {
+                match find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo) {
+                    Some(end) => {
+                        i = end;
+                        continue;
+                    }
+                    None => {
+                        return (
+                            source.len(),
+                            HtmlAttributeValue::Dynamic {
+                                span: span_of(file, content_start, source.len()),
+                            },
+                        );
+                    }
+                }
+            }
+            if let Some(open_len) = raw_php_open_len(bytes, i) {
+                dynamic = true;
+                match find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php) {
                     Some(end) => {
                         i = end;
                         continue;
@@ -558,7 +599,7 @@ fn scan_attribute_value<'a>(
     let mut i = content_start;
     let mut dynamic = false;
     while i < bytes.len() {
-        if source[i..].starts_with("{{--") {
+        if bytes[i..].starts_with(b"{{--") {
             dynamic = true;
             match find_literal_close(source, i + 4, "--}}", &mut no_closer.blade_comment) {
                 Some(end) => {
@@ -575,9 +616,9 @@ fn scan_attribute_value<'a>(
                 }
             }
         }
-        if source[i..].starts_with("{{") {
+        if bytes[i..].starts_with(b"{{") {
             dynamic = true;
-            match find_echo_close(source, i, 2, "}}", &mut no_closer.echo) {
+            match find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo) {
                 Some(end) => {
                     i = end;
                     continue;
@@ -592,9 +633,26 @@ fn scan_attribute_value<'a>(
                 }
             }
         }
-        if source[i..].starts_with("{!!") {
+        if bytes[i..].starts_with(b"{!!") {
             dynamic = true;
-            match find_echo_close(source, i, 3, "!!}", &mut no_closer.raw_echo) {
+            match find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo) {
+                Some(end) => {
+                    i = end;
+                    continue;
+                }
+                None => {
+                    return (
+                        source.len(),
+                        HtmlAttributeValue::Dynamic {
+                            span: span_of(file, content_start, source.len()),
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(open_len) = raw_php_open_len(bytes, i) {
+            dynamic = true;
+            match find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php) {
                 Some(end) => {
                     i = end;
                     continue;
@@ -674,7 +732,7 @@ fn try_skip_tag_directive(source: &str, pos: usize, no_closer: &mut NoCloser) ->
         // `@click="..."` or `@click = "..."` is an HTML attribute.
         Some(b'=') => None,
         // `@if(...)`, `@class(...)`, `@disabled(...)` is a Blade directive with arguments.
-        Some(b'(') => match find_balanced_parens(source, after_ws) {
+        Some(b'(') => match find_balanced_parens(bytes, after_ws) {
             Some(end) => Some(end),
             None => Some(source.len()),
         },
@@ -692,36 +750,38 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
 
     while i < bytes.len() {
         // Skip Blade comments `{{-- ... --}}`.
-        if source[i..].starts_with("{{--") {
+        if bytes[i..].starts_with(b"{{--") {
             i = find_literal_close(source, i + 4, "--}}", &mut no_closer.blade_comment)
                 .unwrap_or(bytes.len());
             continue;
         }
         // Skip Blade echoes `{{ ... }}` and `{!! ... !!}`.
-        if source[i..].starts_with("{{") {
-            i = find_echo_close(source, i, 2, "}}", &mut no_closer.echo).unwrap_or(bytes.len());
+        if bytes[i..].starts_with(b"{{") {
+            i = find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo)
+                .unwrap_or(bytes.len());
             continue;
         }
-        if source[i..].starts_with("{!!") {
-            i = find_echo_close(source, i, 3, "!!}", &mut no_closer.raw_echo)
+        if bytes[i..].starts_with(b"{!!") {
+            i = find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo)
                 .unwrap_or(bytes.len());
             continue;
         }
         // Skip HTML comments `<!-- ... -->`.
-        if source[i..].starts_with("<!--") {
+        if bytes[i..].starts_with(b"<!--") {
             i = find_literal_close(source, i + 4, "-->", &mut no_closer.html_comment)
                 .unwrap_or(bytes.len());
             continue;
         }
         // Skip raw PHP tags `<?php ... ?>` and `<?= ... ?>`.
-        if source[i..].starts_with("<?php") || source[i..].starts_with("<?=") {
-            i = find_literal_close(source, i + 3, "?>", &mut no_closer.raw_php)
+        if let Some(open_len) = raw_php_open_len(bytes, i) {
+            i = find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php)
                 .unwrap_or(bytes.len());
             continue;
         }
-        // Skip `@verbatim ... @endverbatim` and `@php ... @endphp` blocks (not inline `@php(...)`).
+        // Skip `@verbatim ... @endverbatim`, `@php ... @endphp` / `@php(...)`, and
+        // `@code ... @endcode` / `@code(...)`.
         if bytes[i] == b'@' {
-            if let Some(after) = match_directive_keyword(source, i, "@verbatim") {
+            if let Some(after) = match_directive_keyword(bytes, i, b"@verbatim") {
                 i = find_directive_closer(
                     source,
                     after,
@@ -731,12 +791,22 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                 .unwrap_or(bytes.len());
                 continue;
             }
-            if let Some(after) = match_directive_keyword(source, i, "@php") {
-                let look = skip_ws_and_blade_comments(source, after, &mut no_closer);
+            if let Some(after) = match_directive_keyword(bytes, i, b"@php") {
+                let look = skip_horizontal_ws(bytes, after);
                 if bytes.get(look) == Some(&b'(') {
-                    i = find_balanced_parens(source, look).unwrap_or(bytes.len());
+                    i = find_balanced_parens(bytes, look).unwrap_or(bytes.len());
                 } else {
                     i = find_directive_closer(source, after, "@endphp", &mut no_closer.endphp)
+                        .unwrap_or(bytes.len());
+                }
+                continue;
+            }
+            if let Some(after) = match_directive_keyword(bytes, i, b"@code") {
+                let look = skip_horizontal_ws(bytes, after);
+                if bytes.get(look) == Some(&b'(') {
+                    i = find_balanced_parens(bytes, look).unwrap_or(bytes.len());
+                } else {
+                    i = find_directive_closer(source, after, "@endcode", &mut no_closer.endcode)
                         .unwrap_or(bytes.len());
                 }
                 continue;
@@ -750,9 +820,9 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
             while elem_end < bytes.len() && is_tag_name_byte(bytes[elem_end]) {
                 elem_end += 1;
             }
-            let valid_after = bytes
-                .get(elem_end)
-                .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/' | b'{' | b'@'));
+            let valid_after = bytes.get(elem_end).is_some_and(|b| {
+                b.is_ascii_whitespace() || matches!(b, b'>' | b'/' | b'{' | b'@' | b'<')
+            });
             if !valid_after {
                 i = elem_end;
                 continue;
@@ -782,13 +852,19 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                     continue;
                 }
                 // Standalone spread echo inside a tag, e.g. `<div {{ attributes }}>`.
-                if source[i..].starts_with("{{") {
-                    i = find_echo_close(source, i, 2, "}}", &mut no_closer.echo)
+                if bytes[i..].starts_with(b"{{") {
+                    i = find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo)
                         .unwrap_or(bytes.len());
                     continue;
                 }
-                if source[i..].starts_with("{!!") {
-                    i = find_echo_close(source, i, 3, "!!}", &mut no_closer.raw_echo)
+                if bytes[i..].starts_with(b"{!!") {
+                    i = find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo)
+                        .unwrap_or(bytes.len());
+                    continue;
+                }
+                // Standalone raw PHP tag inside an opening tag, e.g. `<button <?php echo 'disabled'; ?> wire:click="save">`.
+                if let Some(open_len) = raw_php_open_len(bytes, i) {
+                    i = find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php)
                         .unwrap_or(bytes.len());
                     continue;
                 }
@@ -814,22 +890,27 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
                 }
                 let name_end = i;
 
-                // If the name runs directly into a Blade echo/comment (e.g. `data-{{ k }}="v"`),
-                // consume the rest of the dynamic name and any `=value` without emitting it.
+                // If the name runs directly into a Blade echo/comment or PHP tag
+                // (e.g. `data-{{ k }}="v"` or `data-<?= $k ?>="v"`), consume the rest of the
+                // dynamic name and any `=value` without emitting it.
                 while i < bytes.len()
-                    && (source[i..].starts_with("{{--")
-                        || source[i..].starts_with("{{")
-                        || source[i..].starts_with("{!!"))
+                    && (bytes[i..].starts_with(b"{{--")
+                        || bytes[i..].starts_with(b"{{")
+                        || bytes[i..].starts_with(b"{!!")
+                        || raw_php_open_len(bytes, i).is_some())
                 {
                     dynamic_name = true;
-                    if source[i..].starts_with("{{--") {
+                    if bytes[i..].starts_with(b"{{--") {
                         i = find_literal_close(source, i + 4, "--}}", &mut no_closer.blade_comment)
                             .unwrap_or(bytes.len());
-                    } else if source[i..].starts_with("{{") {
-                        i = find_echo_close(source, i, 2, "}}", &mut no_closer.echo)
+                    } else if bytes[i..].starts_with(b"{{") {
+                        i = find_delimited_close(bytes, i, 2, b"}}", &mut no_closer.echo)
                             .unwrap_or(bytes.len());
-                    } else {
-                        i = find_echo_close(source, i, 3, "!!}", &mut no_closer.raw_echo)
+                    } else if bytes[i..].starts_with(b"{!!") {
+                        i = find_delimited_close(bytes, i, 3, b"!!}", &mut no_closer.raw_echo)
+                            .unwrap_or(bytes.len());
+                    } else if let Some(open_len) = raw_php_open_len(bytes, i) {
+                        i = find_delimited_close(bytes, i, open_len, b"?>", &mut no_closer.raw_php)
                             .unwrap_or(bytes.len());
                     }
                     while i < bytes.len() && !is_attr_name_boundary(bytes[i]) {
@@ -862,9 +943,9 @@ pub(super) fn scan_html_attributes<'a>(file: FileId, source: &'a str) -> Vec<Htm
 
             if !self_closing {
                 if element.eq_ignore_ascii_case("script") {
-                    i = find_raw_end_tag(source, i, "script", &mut no_closer.end_script);
+                    i = find_raw_end_tag(bytes, i, b"script", &mut no_closer.end_script);
                 } else if element.eq_ignore_ascii_case("style") {
-                    i = find_raw_end_tag(source, i, "style", &mut no_closer.end_style);
+                    i = find_raw_end_tag(bytes, i, b"style", &mut no_closer.end_style);
                 }
             }
             continue;
@@ -1000,14 +1081,17 @@ mod tests {
     }
 
     #[test]
-    fn skips_comments_verbatim_php_and_script_style_bodies() {
+    fn skips_comments_verbatim_php_code_and_script_style_bodies() {
         let source = concat!(
             "{{-- <button wire:click=\"commented\"> --}}\n",
             "<!-- <button wire:click=\"html-commented\"> -->\n",
             "@verbatim <button wire:click=\"verbatim\"> @endverbatim\n",
             "@php $x = '<button wire:click=\"php-block\">'; @endphp\n",
+            "@php\n(noop());\n$x = '<button wire:click=\"multiline-php-paren\">';\n@endphp\n",
             "@php($y = '<button wire:click=\"php-inline\">')\n",
-            "<?php echo '<button wire:click=\"raw-php\">'; ?>\n",
+            "@code\n(noop());\nlet x = '<button wire:click=\"code-block\">';\n@endcode\n",
+            "@code(let y = '<button wire:click=\"code-inline\">')\n",
+            "<?PHP echo '<button wire:click=\"raw-php\">'; ?>\n",
             "<script type=\"module\">const s = '<button wire:click=\"in-script\">'; if (a < b && c > d) {}</script>\n",
             "<style media=\"screen\">.x { content: '<button wire:click=\"in-style\">'; }</style>\n",
             "{{ '<button wire:click=\"in-echo\">' }}\n",
@@ -1032,6 +1116,79 @@ mod tests {
                 ("button", "wire:click", "real"),
             ]
         );
+    }
+
+    #[test]
+    fn handles_raw_php_inside_tags_and_attribute_values() {
+        let source = concat!(
+            r#"<button <?php echo 'disabled'; ?> wire:click="<?= $action ?>" "#,
+            r#"wire:confirm="<?php echo "are you sure?"; ?>" "#,
+            r#"wire:target=<?= $target ?> data-<?= $key ?>="val" wire:model="title">"#,
+        );
+        let attrs = scan(source);
+        assert_eq!(attrs.len(), 4);
+        assert_eq!(attrs[0].name, "wire:click");
+        assert!(matches!(
+            attrs[0].value,
+            Some(HtmlAttributeValue::Dynamic { .. })
+        ));
+        assert_eq!(attrs[1].name, "wire:confirm");
+        assert!(matches!(
+            attrs[1].value,
+            Some(HtmlAttributeValue::Dynamic { .. })
+        ));
+        assert_eq!(attrs[2].name, "wire:target");
+        assert!(matches!(
+            attrs[2].value,
+            Some(HtmlAttributeValue::Dynamic { .. })
+        ));
+        assert_eq!(attrs[3].name, "wire:model");
+        assert!(matches!(
+            attrs[3].value,
+            Some(HtmlAttributeValue::Literal { raw: "title", .. })
+        ));
+    }
+
+    #[test]
+    fn handles_multibyte_utf8_everywhere_without_panicking() {
+        let source = concat!(
+            "<p>Café — €10 ✓ 🚀</p>\n",
+            "{{-- café comment --}}\n",
+            "{{ \"\\é\" }}\n",
+            "@php($s = '\\é')\n",
+            "<script>const x = 'café €';</script>\n",
+            "<style>/* café — */</style>\n",
+            "<button aria-label=\"Café €\" data-résumé=café✓ wire:click=\"save\">✓</button>\n",
+        );
+        let attrs = scan(source);
+        assert_eq!(attrs.len(), 3);
+        assert_eq!(attrs[0].name, "aria-label");
+        assert_eq!(
+            attrs[0].value.and_then(|v| match v {
+                HtmlAttributeValue::Literal { raw, span } => {
+                    assert_eq!(span.slice(source), Some(raw));
+                    Some(raw)
+                }
+                HtmlAttributeValue::Dynamic { .. } => None,
+            }),
+            Some("Café €")
+        );
+        assert_eq!(attrs[1].name, "data-résumé");
+        assert_eq!(
+            attrs[1].value.and_then(|v| match v {
+                HtmlAttributeValue::Literal { raw, span } => {
+                    assert_eq!(span.slice(source), Some(raw));
+                    Some(raw)
+                }
+                HtmlAttributeValue::Dynamic { .. } => None,
+            }),
+            Some("café✓")
+        );
+        assert_eq!(attrs[2].name, "wire:click");
+        assert!(matches!(
+            attrs[2].value,
+            Some(HtmlAttributeValue::Literal { raw: "save", .. })
+        ));
     }
 
     #[test]
@@ -1073,7 +1230,7 @@ mod tests {
             "{{ ".repeat(500),
             "<!-- ".repeat(500),
             "<div @if(".repeat(500),
-            r#"<button wire:click="unterminated"#,
+            r#"<button wire:click="unterminated café"#,
         );
         let _ = scan(&pathological);
     }

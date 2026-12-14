@@ -897,6 +897,7 @@ impl Run<'_, '_> {
         let Some(template) = self.config.resolver.include(name) else {
             return false;
         };
+        self.record_file_name(template.span.file.0, name);
         self.view_scopes(name, &mut caller);
         let caller = self.partial_scope(&template.nodes, caller, span);
         self.dependent(template, caller, span);
@@ -1267,6 +1268,7 @@ impl Run<'_, '_> {
             }
             return;
         };
+        self.record_file_name(template.span.file.0, view);
         self.checked_classes.insert(class.tag.clone());
         let mut scope = self.isolated_root(region);
         scope.untyped = class.extra_view_data || caller.is_none() || supplied_slots.dynamic;

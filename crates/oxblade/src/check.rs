@@ -362,6 +362,10 @@ impl<'a> Checker<'a> {
         classes: impl IntoIterator<Item = &'b str>,
     ) -> Report {
         let mut run = Run::new(self);
+        let untyped: Vec<(&'b str, &'b Template)> = untyped.into_iter().collect();
+        for &(name, template) in &untyped {
+            run.record_file_name(template.span.file.0, name);
+        }
         for (template, scope) in roots {
             let mut env = run.root();
             for (name, ty) in scope {
@@ -387,13 +391,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let untyped: Vec<(&'b str, &'b Template)> = untyped.into_iter().collect();
-        let mut file_names = BTreeMap::new();
-        for &(name, template) in &untyped {
-            file_names
-                .entry(template.span.file.0)
-                .or_insert_with(|| hooks::normalize_view_name(name));
-        }
         for name in classes {
             run.class_root(name);
         }
@@ -412,7 +409,7 @@ impl<'a> Checker<'a> {
             &self.template_checks,
             self.sources,
             &run.visited,
-            &file_names,
+            &run.file_names,
             &mut run.report,
         );
         run.report.templates = run.visited.len();
@@ -448,6 +445,7 @@ struct Run<'a, 'config> {
     frames: Vec<Frame>,
     active: Vec<Span>,
     visited: BTreeSet<u32>,
+    file_names: BTreeMap<u32, String>,
     checked_classes: BTreeSet<String>,
     script_attributes: BTreeMap<u32, Vec<(usize, usize)>>,
     memo: BTreeMap<(u32, u32, u32), Vec<Memo>>,
@@ -461,10 +459,17 @@ impl<'a, 'config> Run<'a, 'config> {
             frames: Vec::new(),
             active: Vec::new(),
             visited: BTreeSet::new(),
+            file_names: BTreeMap::new(),
             checked_classes: BTreeSet::new(),
             script_attributes: BTreeMap::new(),
             memo: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn record_file_name(&mut self, file: u32, name: &str) {
+        self.file_names
+            .entry(file)
+            .or_insert_with(|| hooks::normalize_view_name(name));
     }
 
     fn root(&self) -> Environment {

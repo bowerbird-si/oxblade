@@ -23,8 +23,7 @@ impl ServiceProvider for WirePackage {
                 if cx.view_name() != "livewire.counter" && cx.view_name() != "pkg::widget" {
                     return;
                 }
-                let attrs = cx.html_attributes().to_vec();
-                for attr in attrs {
+                for &attr in cx.html_attributes() {
                     if attr.name == "wire:click" {
                         if let Some(HtmlAttributeValue::Literal { raw, span }) = attr.value
                             && raw != "increment"
@@ -240,4 +239,45 @@ async fn engine_and_blade_check_hooks_run_in_order_once_per_view() {
     assert_eq!(result.report.diagnostics.len(), 1);
     assert_eq!(result.report.diagnostics[0].kind, DiagnosticKind::Warning);
     assert_eq!(result.report.diagnostics[0].code, "app-note");
+}
+
+#[tokio::test]
+async fn duplicate_code_and_span_with_different_kinds_preserves_error_severity() {
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(
+        views.join("page.blade.html"),
+        r#"<button wire:click="bad">Go</button>"#,
+    )
+    .unwrap();
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .create();
+    app.boot().await.unwrap();
+    let engine = app.resolve::<BladeEngine>().await;
+
+    let result = check(&app)
+        .engine(&engine)
+        .template_check(|cx| {
+            for &attr in cx.html_attributes() {
+                cx.warn("same-code", attr.name_span, "same message");
+            }
+        })
+        .template_check(|cx| {
+            for &attr in cx.html_attributes() {
+                cx.error("same-code", attr.name_span, "same message");
+            }
+        })
+        .run()
+        .unwrap();
+
+    assert!(!result.is_clean());
+    assert_eq!(result.report.diagnostics.len(), 2);
+    assert_eq!(result.report.diagnostics[0].kind, DiagnosticKind::Warning);
+    assert_eq!(result.report.diagnostics[1].kind, DiagnosticKind::Error);
 }
