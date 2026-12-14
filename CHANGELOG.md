@@ -6,6 +6,20 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-14
+
+### Added
+
+- Add a package template-check hook to `blade:check` so companion packages can inspect visited
+  templates and report `oxblade::check::Diagnostic` entries without exposing `oxblade::ast`:
+  - `oxblade::check::{TemplateCheck, TemplateCheckContext, HtmlAttribute, HtmlAttributeValue, DiagnosticHandle}`
+    with `TemplateCheckContext::view_name()`, `source_name()`, `source()`, `file_id()`,
+    `html_attributes()`, `error(...)`, `warning(...)`, `add_diagnostic(...)`, and
+    `DiagnosticHandle::fix(...)`.
+  - Registration via `EnvironmentBuilder::template_check`, `Checker::add_template_check`,
+    `oxblade_laravel::BladeEngine::template_check`, and `oxblade_laravel::BladeCheck::template_check`
+    (#183, #191).
+
 ## [0.6.3] - 2026-12-13
 
 0.6.2 was tagged but never published; 0.6.3 contains its changes (#173, #179).
