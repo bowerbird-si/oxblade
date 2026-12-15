@@ -573,11 +573,27 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     #[test]
     fn recorded_view_keeps_released_auto_traits() {
-        fn assert_traits<
-            T: Send + Sync + Unpin + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
-        >() {
+        fn assert_send_sync_unpin<T: Send + Sync + Unpin>() {}
+        fn assert_unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>(_: &T) {}
+        fn assert_adapter_fields_unwind_safe(recorded: super::RecordedView) {
+            // Exhaustive destructure ensures every adapter-owned field on RecordedView stays
+            // unwind-safe even when laravel::view::View itself is not (for example when
+            // laravel-rust enables `minijinja` and stores `minijinja::Value` on `View`).
+            let super::RecordedView {
+                view: _,
+                marker,
+                discovery,
+                markers,
+                origin,
+            } = recorded;
+            assert_unwind_safe(&marker);
+            assert_unwind_safe(&discovery);
+            assert_unwind_safe(&markers);
+            assert_unwind_safe(&origin);
         }
-        assert_traits::<super::RecordedView>();
+
+        assert_send_sync_unpin::<super::RecordedView>();
+        let _: fn(super::RecordedView) = assert_adapter_fields_unwind_safe;
     }
 
     use std::{
