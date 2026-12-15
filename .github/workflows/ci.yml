@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   kit:
-    uses: bowerbird-si/package-kit/.github/workflows/package.yml@56437ad8a04597c528b4e889b280136941912660 # kit-v0.3.10
+    uses: bowerbird-si/package-kit/.github/workflows/package.yml@9f341458eac10a9f8cda5a7d7efe4f4950c8a3a0 # kit-v0.3.24
 
   conformance:
     name: Laravel Blade oracle
