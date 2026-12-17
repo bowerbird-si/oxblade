@@ -2910,14 +2910,14 @@ dependencies = [
 
 [[package]]
 name = "oxblade"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "indexmap",
  "inventory",
  "jiff 1.1.0",
  "laravel-rust-format-core",
- "oxblade-macros 0.6.6",
+ "oxblade-macros 0.7.0",
  "pcre2",
  "regex",
  "serde",
@@ -2927,11 +2927,11 @@ dependencies = [
 
 [[package]]
 name = "oxblade-conformance"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "jiff 1.1.0",
- "oxblade 0.6.6",
- "oxblade-laravel 0.6.6",
+ "oxblade 0.7.0",
+ "oxblade-laravel 0.7.0",
  "serde",
  "serde_json",
 ]
@@ -2967,7 +2967,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-laravel"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "axum",
  "blake3",
@@ -2975,7 +2975,7 @@ dependencies = [
  "laravel-rust 0.4.0",
  "laravel-rust-core 0.4.0",
  "laravel-vite-rust",
- "oxblade 0.6.6",
+ "oxblade 0.7.0",
  "serde",
  "serde_json",
 ]
@@ -2995,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-macros"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

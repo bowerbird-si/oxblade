@@ -6,6 +6,77 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
+### Changed
+
+- **Breaking:** `oxblade-laravel` now requires `laravel-rust` `0.4` (and `laravel-rust-core` `0.4`),
+  tested against `laravel-rust` `0.4.0` (#201).
+
+  Before (`Cargo.toml`):
+
+  ```toml
+  [dependencies]
+  laravel-rust = "0.3"
+  oxblade = "0.6"
+  oxblade-laravel = "0.6"
+  ```
+
+  After (`Cargo.toml`):
+
+  ```toml
+  [dependencies]
+  laravel-rust = "0.4"
+  oxblade = "0.7"
+  oxblade-laravel = "0.7"
+  ```
+
+- **Breaking:** `oxblade-laravel` now depends on `oxblade` with `default-features = false` and
+  forwards `oxblade`'s opt-out Cargo features (`default = ["markdown", "format", "check", "derive", "structural"]`,
+  plus `mail = ["dep:oxblade-mail", "markdown"]` and `route-named`) (#168, #201).
+  - Crates that use `oxblade-laravel` with default features keep the exact same API surface.
+  - Crates that depend on `oxblade-laravel` with `default-features = false` now receive only the
+    minimal runtime adapter (`BladeEngine`, `BladeServiceProvider`, `RecordedView`, request-scoped
+    rendering, `blade:cache`, and `oxblade::Shape` on `Abilities`), without pulling `comrak`,
+    `finl_unicode`, or `oxblade-macros`. Re-enable only the features you use:
+    - `structural` for `StructuralInstrumentation` and `EnvironmentBuilder::structural_instrumentation`
+      (smart keys and structural HTML markers/instrumentation; `StructuralRender` and marked/region
+      APIs remain available with `default-features = false`);
+    - `check` for `BladeCheck`, `CheckResult`, `check()`, `BladeEngine::template_check`, and the
+      `blade:check` command;
+    - `format` / `markdown` for formatting helpers, `EnvironmentBuilder::clock`, and Markdown
+      rendering;
+    - `derive` for `#[derive(Shape, View, Shared, TemplateData)]`.
+
+  Before (`Cargo.toml`, structural-only consumer opting out of Markdown and proc-macros):
+
+  ```toml
+  [dependencies]
+  oxblade = { version = "0.6", default-features = false, features = ["structural"] }
+  oxblade-laravel = "0.6"
+  ```
+
+  After (`Cargo.toml`):
+
+  ```toml
+  [dependencies]
+  oxblade = { version = "0.7", default-features = false, features = ["structural"] }
+  oxblade-laravel = { version = "0.7", default-features = false, features = ["structural"] }
+  ```
+
+- `oxblade::extend::Signature`, `AttributeBagMethod`, `AttributeBagMethodContext`,
+  `EnvironmentBuilder::attribute_bag_method`, and
+  `Environment::{registered_include_alias, registered_component_alias, anonymous_component_candidates}`
+  are now available without the `check` feature (`Signature` remains re-exported as
+  `oxblade::check::Signature` when `check` is enabled). Minimal consumers registering
+  `AttributeBagMethod` without `check` should import `oxblade::extend::Signature` (#168, #201).
+
+### Documentation
+
+- Refresh `design/PERFORMANCE.md` and `docs/performance.md` benchmarks, record the 602,431-execution
+  ASan fuzz pass (`lex_parse`, `expressions`, `render`, `restricted`), and update
+  `design/threat-model.md` for `0.5.0`–`0.6.6` hardening changes (#199).
+
 ## [0.6.6] - 2026-12-14
 
 ### Documentation
