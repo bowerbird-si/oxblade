@@ -1,5 +1,5 @@
 //! Compatibility shim isolating the three `laravel-rust-core` internals that have
-//! no public equivalent in `laravel-rust` 0.3:
+//! no public equivalent in `laravel-rust` 0.4:
 //!
 //! 1. Synchronous typed request-local storage (`Context::current()?.request()?.local()`).
 //! 2. Detecting a `PendingError` response produced by `View::into_response` on header errors.

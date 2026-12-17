@@ -133,13 +133,13 @@ See the [guide](docs/index.md).
 | --- | --- | --- | --- | --- |
 | `oxblade` | none | — | — | 1.99 |
 | `oxblade-macros` | none | — | — | 1.99 |
-| `oxblade-laravel` | `laravel-rust` 0.3 | 0.3.0 | 0.3.0 | 1.99 |
+| `oxblade-laravel` | `laravel-rust` 0.4 | 0.4.0 | 0.4.0 | 1.99 |
 | `oxblade-cli` | none | — | — | 1.99 |
 | `oxblade-mail` | none | — | — | 1.99 |
 <!-- /kit:compatibility -->
 
-The adapter requires `laravel-rust` 0.3.0 or later within the 0.3 series. The lockfile and CI tests
-use 0.3.0.
+The adapter requires `laravel-rust` 0.4.0 or later within the 0.4 series. The lockfile and CI tests
+use 0.4.0.
 
 <!-- kit:related -->
 ## Related packages
