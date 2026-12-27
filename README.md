@@ -14,7 +14,7 @@ expressions such as `user.name`, `items.len()` and `|c| c.score >= 80`.
 
 ```toml
 [dependencies]
-oxblade = "0.8"
+oxblade = "0.9"
 serde_json = "1"
 ```
 
@@ -133,13 +133,13 @@ See the [guide](docs/index.md).
 | --- | --- | --- | --- | --- |
 | `oxblade` | none | — | — | 1.99 |
 | `oxblade-macros` | none | — | — | 1.99 |
-| `oxblade-laravel` | `laravel-rust` 0.5 | 0.5.0 | 0.5.0 | 1.99 |
+| `oxblade-laravel` | `laravel-rust` 0.7 | 0.7.0 | 0.7.0 | 1.99 |
 | `oxblade-cli` | none | — | — | 1.99 |
 | `oxblade-mail` | none | — | — | 1.99 |
 <!-- /kit:compatibility -->
 
-The adapter requires `laravel-rust` 0.5.0 or later within the 0.5 series. The lockfile and CI tests
-use 0.5.0.
+The adapter requires `laravel-rust` 0.7.0 or later within the 0.7 series. The lockfile and CI tests
+use 0.7.0.
 
 <!-- kit:related -->
 ## Related packages
@@ -175,7 +175,7 @@ please say what you checked. Run `scripts/kit ci` before opening a pull request,
 
 ## Status and licence
 
-Version 0.8.0 is the current alpha release. Maintenance is active. See the [MIT licence](LICENSE) and
+Version 0.9.0 is the current alpha release. Maintenance is active. See the [MIT licence](LICENSE) and
 [upstream credits](CREDITS.md).
 
 Community package, not affiliated with Laravel.

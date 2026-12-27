@@ -6,6 +6,33 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-27
+
+### Changed
+
+- **Breaking:** `oxblade-laravel` now requires `laravel-rust` `0.7` (and `laravel-rust-core` `0.7`),
+  tested against `laravel-rust` `0.7.0`, and `oxblade`'s optional `format` feature now uses
+  `laravel-rust-format-core` `0.5` (`0.5.0`). No template, directive, expression or generated-code
+  behaviour changes.
+
+  Before (`Cargo.toml`):
+
+  ```toml
+  [dependencies]
+  laravel-rust = "0.5"
+  oxblade = "0.8"
+  oxblade-laravel = "0.8"
+  ```
+
+  After (`Cargo.toml`):
+
+  ```toml
+  [dependencies]
+  laravel-rust = "0.7"
+  oxblade = "0.9"
+  oxblade-laravel = "0.9"
+  ```
+
 ## [0.8.0] - 2026-12-22
 
 ### Changed

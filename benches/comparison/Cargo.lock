@@ -564,9 +564,9 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-format-core"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6c6f64bb2321135a27d814e211c289e7581994152f7f9a886e4d167e8e483ef"
+checksum = "759218a61dc3eb00a87cabdb06b4ece76f1539c5f484f5f7c3f7285636c7bddc"
 dependencies = [
  "comrak",
  "getrandom",
@@ -631,7 +631,7 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "oxblade"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "blake3",
  "indexmap",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-macros"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

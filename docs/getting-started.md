@@ -20,7 +20,7 @@ Add `oxblade` and `serde_json`:
 
 ```toml
 [dependencies]
-oxblade = "0.8"
+oxblade = "0.9"
 serde_json = "1"
 ```
 
@@ -63,7 +63,7 @@ If a standalone app only needs the core template renderer (layouts, components, 
 
 ```toml
 [dependencies]
-oxblade = { version = "0.8", default-features = false, features = ["derive"] }
+oxblade = { version = "0.9", default-features = false, features = ["derive"] }
 ```
 
 Without `format` or `markdown`, formatting helpers (`str::*`, `number::*`, `date`/`now`, `php::*`, and Markdown helpers) are unavailable to both the renderer and the checker. A dependency that enables oxblade's default features can still bring them in.
@@ -74,8 +74,8 @@ Add `oxblade-laravel` next to `oxblade` (it forwards the same five default featu
 
 ```toml
 [dependencies]
-oxblade = "0.8"
-oxblade-laravel = "0.8"
+oxblade = "0.9"
+oxblade-laravel = "0.9"
 ```
 
 Register `BladeServiceProvider` after the framework's default view engine so `.blade.html` views in
@@ -89,7 +89,7 @@ providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
 
 From there, templates can call `route()`, `url()`, `asset()`, `config()`, `__()`, `trans_choice()`,
 `@csrf`, `@method`, `@error`, `old()`, `@auth` and `@can` against the active request. `oxblade-laravel`
-supports `laravel-rust` 0.5 and is tested with 0.5.0.
+supports `laravel-rust` 0.7 and is tested with 0.7.0.
 
 `config(key)` exposes only `app.name`, `app.env`, `app.url` and `app.debug` by default. Register
 additional public keys with `BladeEngine::allow_config`; any key outside the allow-list returns a render
@@ -135,7 +135,7 @@ The `oxblade` command converts `.blade.php` views to `.blade.html`, rewriting PH
 and marking anything that needs a person with a `TODO` comment:
 
 ```sh
-cargo install --locked oxblade-cli --version 0.8.0
+cargo install --locked oxblade-cli --version 0.9.0
 oxblade migrate resources/views --out resources/views
 oxblade lang lang --out lang
 ```
@@ -153,7 +153,7 @@ component forwards the title in its attribute bag. Both engines match on that pa
 component declares the title as a prop and echoes it into the body, Laravel emits
 `Salt &amp;amp; Pepper` and oxblade emits `Salt &amp; Pepper`.
 
-Collections in the 0.1 to 0.8 lines differ from Laravel's in these cases:
+Collections in the 0.1 to 0.9 lines differ from Laravel's in these cases:
 
 - Maps store integer keys as decimal strings. This affects `group_by`, `key_by` and mixed
   arrays migrated from PHP, so `sort_keys()` puts `'10'` before `'2'`. The CSS attribute helpers
